@@ -1,0 +1,58 @@
+{
+  // Node's ES module system, spelled out rather than approximated.
+  //
+  // `package.json` declares `"type": "module"`, so every `.ts` file here compiles
+  // to a real ES module and Node loads it as one. That has ONE consequence every
+  // module in this repository has to live with, and getting it wrong is the most
+  // common way to produce code that compiles and then fails at runtime:
+  //
+  //     RELATIVE IMPORT SPECIFIERS MUST CARRY THE `.js` EXTENSION,
+  //     even when the file being imported is a `.ts` file.
+  //
+  //       import { ROUTES } from '../contract/constants.js';   // correct
+  //       import { ROUTES } from '../contract/constants';      // does not resolve
+  //
+  // `moduleResolution: "nodenext"` makes TypeScript enforce that at compile time,
+  // which is exactly why it is chosen over `"bundler"`: nothing bundles this app,
+  // so the specifier TypeScript emits is the specifier Node has to resolve.
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2022"],
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "types": ["node"],
+
+    "rootDir": ".",
+    "outDir": "dist",
+    "declaration": false,
+    "sourceMap": false,
+    "removeComments": true,
+
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "noImplicitOverride": true,
+    "noFallthroughCasesInSwitch": true,
+    "forceConsistentCasingInFileNames": true,
+    "esModuleInterop": true,
+    "resolveJsonModule": true,
+    "skipLibCheck": true,
+
+    // The gate scripts under `scripts/` are dependency-free `.mjs`, and they are
+    // type checked like everything else. A gate is a guardrail, and a guardrail
+    // with a typo in it is the phantom this repository is built to avoid; the
+    // same argument that puts `test/` under the type checker puts `scripts/`
+    // there too. Practical consequence for whoever writes one: annotate with
+    // JSDoc (`/** @param {string} path */`) where inference is not enough,
+    // because `strict` implies `noImplicitAny` and it applies to checked JS.
+    "allowJs": true,
+    "checkJs": true
+  },
+
+  // `test/` is compiled on purpose: a test file that does not compile is a test
+  // that does not test. `scripts/` is compiled for the reason written above.
+  // TypeScript only errors when the TOTAL input list is empty, so a build made
+  // in a context where `test/` and `scripts/` were excluded (the container
+  // image) still compiles `src/` without a special config.
+  "include": ["src", "test", "scripts"],
+  "exclude": ["node_modules", "dist"]
+}

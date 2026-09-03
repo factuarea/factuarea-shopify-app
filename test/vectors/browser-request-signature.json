@@ -1,0 +1,159 @@
+{
+  "$comment": [
+    "Golden vectors for src/security/browserRequestSignature.ts.",
+    "",
+    "Every 'hmac' below is a FROZEN CONSTANT. It was produced once, by a throwaway",
+    "script that transcribes Shopify's documented rule directly and does not import",
+    "the module under test, and it is pasted here. The test reads these values and",
+    "never recomputes them: a test that generated its own expectation with the",
+    "function it is testing would pass with the encoding swapped, which is the exact",
+    "failure design.md D4 exists to prevent.",
+    "",
+    "The secret is INVENTED. It is not a Shopify application secret, has never been",
+    "one, and is deliberately shaped so it cannot be mistaken for one.",
+    "",
+    "Query values here are URL-DECODED, because that is what the signature covers.",
+    "The 'reserved-characters-in-value' case is the one that pins the escaping rule:",
+    "in a value '%' becomes '%25' and '&' becomes '%26', while '=' is left alone.",
+    "",
+    "Key order inside each 'query' object is MEANINGFUL: JSON.parse preserves the",
+    "insertion order of non-numeric keys, which is what makes the reordered case a",
+    "real test rather than a copy of the valid one."
+  ],
+
+  "secret": "test-application-secret-not-a-real-one",
+
+  "cases": [
+    {
+      "name": "valid-launch",
+      "description": "A well-formed app launch from the Shopify admin. Every other case is this one, changed in exactly one way.",
+      "expected": "valid",
+      "query": {
+        "embedded": "1",
+        "hmac": "91ab7999b7769d9210ddca2f704bb44ee49e5c13d1eb78665cbd94c649b6785b",
+        "host": "YWRtaW4uc2hvcGlmeS5jb20vc3RvcmUvZmFjdHVhcmVhLWRldg",
+        "shop": "factuarea-dev.myshopify.com",
+        "timestamp": "1756900000"
+      }
+    },
+    {
+      "name": "tampered-parameter",
+      "description": "The launch above with the shop domain rewritten to another store, the signature untouched. This is the attack the check exists for: a link edited by hand to point the authorisation at a store the signer never named.",
+      "expected": "invalid",
+      "query": {
+        "embedded": "1",
+        "hmac": "91ab7999b7769d9210ddca2f704bb44ee49e5c13d1eb78665cbd94c649b6785b",
+        "host": "YWRtaW4uc2hvcGlmeS5jb20vc3RvcmUvZmFjdHVhcmVhLWRldg",
+        "shop": "someone-elses-store.myshopify.com",
+        "timestamp": "1756900000"
+      }
+    },
+    {
+      "name": "signature-absent",
+      "description": "The launch above with no hmac parameter at all. Not the same event as a wrong one, and reported separately so a log can tell an unsigned request from a forged one.",
+      "expected": "absent",
+      "query": {
+        "embedded": "1",
+        "host": "YWRtaW4uc2hvcGlmeS5jb20vc3RvcmUvZmFjdHVhcmVhLWRldg",
+        "shop": "factuarea-dev.myshopify.com",
+        "timestamp": "1756900000"
+      }
+    },
+    {
+      "name": "signature-empty",
+      "description": "The parameter is present and carries nothing. There is no signature to read, so it is absent rather than unreadable.",
+      "expected": "absent",
+      "query": {
+        "embedded": "1",
+        "hmac": "",
+        "host": "YWRtaW4uc2hvcGlmeS5jb20vc3RvcmUvZmFjdHVhcmVhLWRldg",
+        "shop": "factuarea-dev.myshopify.com",
+        "timestamp": "1756900000"
+      }
+    },
+    {
+      "name": "reordered-parameters",
+      "description": "The valid launch with its parameters in the opposite order and the SAME signature. It must still verify, because the message is rebuilt from the sorted keys and a browser is free to reorder a query string.",
+      "expected": "valid",
+      "query": {
+        "timestamp": "1756900000",
+        "shop": "factuarea-dev.myshopify.com",
+        "host": "YWRtaW4uc2hvcGlmeS5jb20vc3RvcmUvZmFjdHVhcmVhLWRldg",
+        "hmac": "91ab7999b7769d9210ddca2f704bb44ee49e5c13d1eb78665cbd94c649b6785b",
+        "embedded": "1"
+      }
+    },
+    {
+      "name": "extra-parameter-added",
+      "description": "The valid launch with one parameter appended after it was signed, the signature untouched. Sorting must not be mistaken for tolerance: a parameter the signer never saw changes the message, so the digest changes with it.",
+      "expected": "invalid",
+      "query": {
+        "embedded": "1",
+        "hmac": "91ab7999b7769d9210ddca2f704bb44ee49e5c13d1eb78665cbd94c649b6785b",
+        "host": "YWRtaW4uc2hvcGlmeS5jb20vc3RvcmUvZmFjdHVhcmVhLWRldg",
+        "redirect_uri": "https://attacker.example/collect",
+        "shop": "factuarea-dev.myshopify.com",
+        "timestamp": "1756900000"
+      }
+    },
+    {
+      "name": "reserved-characters-in-value",
+      "description": "A value containing the three characters that would otherwise change the shape of the signed message. It pins the asymmetric escape: in a value '%' becomes '%25' and '&' becomes '%26', but '=' stays literal. The signed message for this case is note=a%25b%26c=d&shop=factuarea-dev.myshopify.com&timestamp=1756900000.",
+      "expected": "valid",
+      "query": {
+        "hmac": "47734cccf9edaa765c4636b216aa5f78dfa775f02db82fb690bceb51ef8e84a1",
+        "note": "a%b&c=d",
+        "shop": "factuarea-dev.myshopify.com",
+        "timestamp": "1756900000"
+      }
+    },
+    {
+      "name": "sorted-by-key-not-by-pair",
+      "description": "Two keys where one is a prefix of the other, separated by a character that sorts below '='. Sorting the keys and sorting the already-joined 'key=value' strings look equivalent and are not: by key the message is note=first&note-2=second&..., by pair it is note-2=second&note=first&..., because '-' sorts below '='. The signature here is the one the documented rule produces, so a verifier that sorts pairs fails this case and only this case.",
+      "expected": "valid",
+      "query": {
+        "hmac": "67bc194895ade9078d45a670d62b2c47de9c9307ef193ce14b4aec6becebe6ad",
+        "note-2": "second",
+        "note": "first",
+        "shop": "factuarea-dev.myshopify.com",
+        "timestamp": "1756900000"
+      }
+    },
+    {
+      "name": "signature-not-hexadecimal",
+      "description": "Sixty-four characters that are not a digest. Reported as unreadable rather than invalid because nothing was compared: Buffer.from(value, 'hex') truncates silently at the first non-hexadecimal character, so a shape check is what stops garbage from being classified as a plain mismatch.",
+      "expected": "unreadable",
+      "query": {
+        "embedded": "1",
+        "hmac": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+        "host": "YWRtaW4uc2hvcGlmeS5jb20vc3RvcmUvZmFjdHVhcmVhLWRldg",
+        "shop": "factuarea-dev.myshopify.com",
+        "timestamp": "1756900000"
+      }
+    },
+    {
+      "name": "signature-truncated",
+      "description": "Valid hexadecimal, one character short of a SHA-256 digest. Also unreadable: a length that cannot be a digest is not a digest that happens to differ.",
+      "expected": "unreadable",
+      "query": {
+        "embedded": "1",
+        "hmac": "91ab7999b7769d9210ddca2f704bb44ee49e5c13d1eb78665cbd94c649b6785",
+        "host": "YWRtaW4uc2hvcGlmeS5jb20vc3RvcmUvZmFjdHVhcmVhLWRldg",
+        "shop": "factuarea-dev.myshopify.com",
+        "timestamp": "1756900000"
+      }
+    },
+    {
+      "name": "signature-uppercase",
+      "description": "The valid launch with its signature in uppercase. It verifies: the comparison is made over the decoded bytes, where case does not exist, and rejecting an arithmetically identical digest would be a rejection with no cause.",
+      "expected": "valid",
+      "query": {
+        "embedded": "1",
+        "hmac": "91AB7999B7769D9210DDCA2F704BB44EE49E5C13D1EB78665CBD94C649B6785B",
+        "host": "YWRtaW4uc2hvcGlmeS5jb20vc3RvcmUvZmFjdHVhcmVhLWRldg",
+        "shop": "factuarea-dev.myshopify.com",
+        "timestamp": "1756900000"
+      }
+    }
+  ]
+}

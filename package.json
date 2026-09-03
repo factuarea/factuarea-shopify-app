@@ -1,0 +1,31 @@
+{
+  "name": "@factuarea/shopify-app",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Factuarea's public Shopify app: it authorises the merchant's store before anything else, serves the embedded settings screen inside the Shopify admin, answers the three mandatory compliance webhooks and stores no buyer personal data. It does not issue invoices — Factuarea does.",
+  "license": "SEE LICENSE IN LICENSE",
+  "author": "Factuarea <info@factuarea.com>",
+  "type": "module",
+  "main": "dist/src/index.js",
+  "engines": {
+    "node": ">=20.15"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json && node --input-type=module -e \"import{cpSync,statSync,existsSync}from'node:fs';for(const d of['src','test'])if(existsSync(d))cpSync(d,'dist/'+d,{recursive:true,filter:(s)=>statSync(s).isDirectory()||!/\\.[cm]?ts$/.test(s)});\"",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "node --input-type=module -e \"import{readdirSync}from'node:fs';let f=[];try{f=readdirSync('dist/test').filter((n)=>n.endsWith('.test.js'))}catch{};if(f.length===0){console.error('test gate: no compiled test file under dist/test/. An unmatched pattern makes node --test report zero tests and exit 0, so the suite would pass by not looking. Run npm run build first.');process.exit(1)}\" && node --test dist/test/*.test.js",
+    "check:legacy-calls": "node scripts/check-legacy-admin-calls.mjs",
+    "check:english": "node scripts/check-english-only.mjs src docs README.md",
+    "check:manifest": "node scripts/check-app-manifest.mjs",
+    "check:dossier": "node scripts/check-protected-data-dossier.mjs",
+    "check:no-buyer-pii": "node scripts/check-no-buyer-pii.mjs",
+    "check:no-paywall": "node scripts/check-no-paywall.mjs",
+    "verify": "npm run build && npm run typecheck && npm run test && npm run check:legacy-calls && npm run check:english && npm run check:manifest && npm run check:dossier && npm run check:no-buyer-pii && npm run check:no-paywall",
+    "start": "node dist/src/index.js"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "@types/node": "^20.19.0",
+    "typescript": "^5.9.0"
+  }
+}

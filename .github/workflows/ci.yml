@@ -1,0 +1,59 @@
+name: CI
+
+# Continuous integration for the Factuarea Shopify app.
+#
+# One job, and it runs ONE command: `npm run verify`. That is deliberate. `verify`
+# is the frozen script name every phase of this package was written against
+# (`package.json`), and it already chains the whole pipeline in the order the
+# pieces depend on each other: build, typecheck, the test suite, and then the
+# gates — legacy Admin API calls, English-only text, manifest coherence, the
+# protected-data dossier and buyer personal data.
+#
+# Re-listing those steps here as separate `run:` lines would create a SECOND
+# definition of what "verified" means, and the two would drift: a gate added to
+# `verify` would keep passing locally while this file kept not running it, and
+# nothing would report the gap. One name, one definition, one place to change it.
+#
+# The test script carries its own guard against the failure this arrangement could
+# otherwise hide: a runner that matches zero test files reports zero tests and
+# exits 0, so `npm test` refuses to run when `dist/test/` holds no compiled test.
+# A suite that passes by not looking is the phantom this repository is built to
+# avoid.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Verify
+    runs-on: ubuntu-latest
+    steps:
+      # Third-party actions are pinned BY COMMIT FINGERPRINT with the version in a
+      # comment, following the measured precedent of the sibling package
+      # repositories (`factuarea-php`, `factuarea-n8n-nodes`, `factuarea-cli`). A
+      # moving tag like `@v4` is a mutable pointer: whoever controls the action can
+      # repoint it, and a supply-chain compromise of a popular action reaches every
+      # workflow that trusts the tag on its next run. The comment is what keeps the
+      # pin readable; the fingerprint is what makes it a pin.
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          # Read from `engines.node` in package.json rather than written here, so
+          # the runtime CI proves the package on cannot disagree with the runtime
+          # the package claims to support. Raising the floor is then one edit, in
+          # the file that makes the claim.
+          node-version-file: package.json
+          cache: npm
+
+      # `npm ci` installs the lockfile exactly and fails if it and package.json
+      # disagree — as opposed to `npm install`, which would quietly resolve a range
+      # and could verify a dependency tree nobody else has.
+      - run: npm ci
+
+      - run: npm run verify

@@ -1,0 +1,10 @@
+{
+  "shop_id": 548380009,
+  "shop_domain": "fixture-store.myshopify.com",
+  "customer": {
+    "id": 191167,
+    "email": "jane.doe@example.com",
+    "phone": "+1-555-0100"
+  },
+  "orders_to_redact": [299938, 280263, 220458]
+}

@@ -1,0 +1,174 @@
+{
+  "$comment": [
+    "Golden vectors for src/security/sessionToken.ts.",
+    "",
+    "Every token below is a FROZEN CONSTANT. Each was minted once by a throwaway",
+    "script that transcribes the documented HS256 JWT rule straight from",
+    "node:crypto, and that script does not import the module under test. The test",
+    "reads these tokens and never mints one with the code it is testing: a test",
+    "that signed its own fixtures would go on passing after the verifier broke,",
+    "because both sides would break together.",
+    "",
+    "The secret and the client ids are INVENTED. None of them has ever been a",
+    "Shopify credential, and they are shaped so they cannot be mistaken for one.",
+    "",
+    "\"now\" is the instant the whole file is evaluated at, in milliseconds since",
+    "the epoch, and the test injects it. Pinning it is what makes the expiry cases",
+    "mean the same thing on every machine and in a year: derived from the real",
+    "clock, \"expired\" would drift into passing for the wrong reason.",
+    "",
+    "\"knownShops\" is what the injected stored-session predicate answers true for.",
+    "The destination-is-another-store case names a shop deliberately absent from",
+    "it, which is what makes it reach the unknown-shop check rather than stopping",
+    "at an earlier one.",
+    "",
+    "\"shopParameter\" is the shop domain the REQUEST claims. It decides nothing —",
+    "see the module docblock — and the valid-shop-parameter-names-another-store",
+    "case is the one that pins that: the token wins and its own dest is returned."
+  ],
+  "secret": "test-application-secret-not-a-real-one",
+  "clientId": "test-client-id-not-a-real-one",
+  "now": 1767225630000,
+  "knownShops": [
+    "factuarea-dev.myshopify.com",
+    "factuarea-second.myshopify.com"
+  ],
+  "cases": [
+    {
+      "name": "valid",
+      "description": "A well-formed session token minted by App Bridge for the installed store. Every other case is this one, changed in exactly one way.",
+      "expected": "valid",
+      "shopDomain": "factuarea-dev.myshopify.com",
+      "shopParameter": "factuarea-dev.myshopify.com",
+      "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJodHRwczovL2ZhY3R1YXJlYS1kZXYubXlzaG9waWZ5LmNvbS9hZG1pbiIsImRlc3QiOiJodHRwczovL2ZhY3R1YXJlYS1kZXYubXlzaG9waWZ5LmNvbSIsImF1ZCI6InRlc3QtY2xpZW50LWlkLW5vdC1hLXJlYWwtb25lIiwic3ViIjoiNDIiLCJleHAiOjE3NjcyMjU2NjAsIm5iZiI6MTc2NzIyNTYwMCwiaWF0IjoxNzY3MjI1NjAwLCJqdGkiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJzaWQiOiIwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxIn0.rgIRLIf-N3sKY9DSkbFb6BdWcnWmIlWukUd6WFd0ZKE"
+    },
+    {
+      "name": "valid-shop-parameter-names-another-store",
+      "description": "A perfectly good token for the second installed store, presented on a request whose shop parameter names the first. The token wins: the parameter is client data and decides nothing, so the outcome is valid and the returned domain is the token dest.",
+      "expected": "valid",
+      "shopDomain": "factuarea-second.myshopify.com",
+      "shopParameter": "factuarea-dev.myshopify.com",
+      "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJodHRwczovL2ZhY3R1YXJlYS1zZWNvbmQubXlzaG9waWZ5LmNvbS9hZG1pbiIsImRlc3QiOiJodHRwczovL2ZhY3R1YXJlYS1zZWNvbmQubXlzaG9waWZ5LmNvbSIsImF1ZCI6InRlc3QtY2xpZW50LWlkLW5vdC1hLXJlYWwtb25lIiwic3ViIjoiNDIiLCJleHAiOjE3NjcyMjU2NjAsIm5iZiI6MTc2NzIyNTYwMCwiaWF0IjoxNzY3MjI1NjAwLCJqdGkiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJzaWQiOiIwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxIn0.QWTi68ALo2mJUQ2ntnQVZL-J3cOy0jSEKDok73Sds04"
+    },
+    {
+      "name": "expired",
+      "description": "Minted an hour before the fixed clock and expired 59 minutes ago, far beyond the ten-second tolerance. Session tokens live about a minute by design, so this is the ordinary case of a screen left open.",
+      "expected": "rejected",
+      "reason": "expired",
+      "shopParameter": "factuarea-dev.myshopify.com",
+      "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJodHRwczovL2ZhY3R1YXJlYS1kZXYubXlzaG9waWZ5LmNvbS9hZG1pbiIsImRlc3QiOiJodHRwczovL2ZhY3R1YXJlYS1kZXYubXlzaG9waWZ5LmNvbSIsImF1ZCI6InRlc3QtY2xpZW50LWlkLW5vdC1hLXJlYWwtb25lIiwic3ViIjoiNDIiLCJleHAiOjE3NjcyMjIwNjAsIm5iZiI6MTc2NzIyMjAwMCwiaWF0IjoxNzY3MjIyMDAwLCJqdGkiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJzaWQiOiIwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxIn0.EJfbNTlM7EsuJ3F3rk79YgnBFmDU-KcTwlU6R3-e4p0"
+    },
+    {
+      "name": "signature-altered-by-one-byte",
+      "description": "The valid token above with the first character of its signature segment rewritten, which changes six bits of the digest. Header and payload are untouched, so nothing but the signature check can catch it.",
+      "expected": "rejected",
+      "reason": "signature",
+      "shopParameter": "factuarea-dev.myshopify.com",
+      "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJodHRwczovL2ZhY3R1YXJlYS1kZXYubXlzaG9waWZ5LmNvbS9hZG1pbiIsImRlc3QiOiJodHRwczovL2ZhY3R1YXJlYS1kZXYubXlzaG9waWZ5LmNvbSIsImF1ZCI6InRlc3QtY2xpZW50LWlkLW5vdC1hLXJlYWwtb25lIiwic3ViIjoiNDIiLCJleHAiOjE3NjcyMjU2NjAsIm5iZiI6MTc2NzIyNTYwMCwiaWF0IjoxNzY3MjI1NjAwLCJqdGkiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJzaWQiOiIwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxIn0.AgIRLIf-N3sKY9DSkbFb6BdWcnWmIlWukUd6WFd0ZKE"
+    },
+    {
+      "name": "another-application",
+      "description": "Correctly signed with this application secret and for an installed store, but minted with another application client id in aud. Catching it is the difference between an app that serves any Shopify app token and one that serves its own.",
+      "expected": "rejected",
+      "reason": "audience",
+      "shopParameter": "factuarea-dev.myshopify.com",
+      "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJodHRwczovL2ZhY3R1YXJlYS1kZXYubXlzaG9waWZ5LmNvbS9hZG1pbiIsImRlc3QiOiJodHRwczovL2ZhY3R1YXJlYS1kZXYubXlzaG9waWZ5LmNvbSIsImF1ZCI6ImFub3RoZXItYXBwbGljYXRpb25zLWNsaWVudC1pZC1ub3QtYS1yZWFsLW9uZSIsInN1YiI6IjQyIiwiZXhwIjoxNzY3MjI1NjYwLCJuYmYiOjE3NjcyMjU2MDAsImlhdCI6MTc2NzIyNTYwMCwianRpIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwic2lkIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMSJ9.rmHvht4d7KWs2YVv0M1_AZAh29XB1Um9PJszE0N1wCU"
+    },
+    {
+      "name": "destination-is-another-store",
+      "description": "A cryptographically perfect token whose dest names a store this app holds no session for. This is the isolation check of task 5.3 and the window an uninstall leaves open: the token stays valid for a minute after the session is deleted, and this is what stops it serving anything.",
+      "expected": "rejected",
+      "reason": "unknown-shop",
+      "shopParameter": "factuarea-dev.myshopify.com",
+      "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJodHRwczovL25vdC1pbnN0YWxsZWQubXlzaG9waWZ5LmNvbS9hZG1pbiIsImRlc3QiOiJodHRwczovL25vdC1pbnN0YWxsZWQubXlzaG9waWZ5LmNvbSIsImF1ZCI6InRlc3QtY2xpZW50LWlkLW5vdC1hLXJlYWwtb25lIiwic3ViIjoiNDIiLCJleHAiOjE3NjcyMjU2NjAsIm5iZiI6MTc2NzIyNTYwMCwiaWF0IjoxNzY3MjI1NjAwLCJqdGkiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJzaWQiOiIwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxIn0.y5N9b3P1bZqtEtfQEcJpisWAd8LZdXe9ZUn_rwR77IQ"
+    },
+    {
+      "name": "not-yet-valid",
+      "description": "nbf an hour in the future, past the tolerance. A token from a clock that ran ahead, or one minted to be presented later.",
+      "expected": "rejected",
+      "reason": "not-yet-valid",
+      "shopParameter": "factuarea-dev.myshopify.com",
+      "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJodHRwczovL2ZhY3R1YXJlYS1kZXYubXlzaG9waWZ5LmNvbS9hZG1pbiIsImRlc3QiOiJodHRwczovL2ZhY3R1YXJlYS1kZXYubXlzaG9waWZ5LmNvbSIsImF1ZCI6InRlc3QtY2xpZW50LWlkLW5vdC1hLXJlYWwtb25lIiwic3ViIjoiNDIiLCJleHAiOjE3NjcyMjkyNjAsIm5iZiI6MTc2NzIyOTIwMCwiaWF0IjoxNzY3MjI5MjAwLCJqdGkiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJzaWQiOiIwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxIn0.Fi08_YuXUYW5A6kS7BIqZ1mwEdS4KNbmnhPRfBHKEOo"
+    },
+    {
+      "name": "algorithm-none",
+      "description": "The classic JWT attack: alg none and an empty signature segment, asking the verifier to skip the only check that matters. Refused on the header, before any claim is read.",
+      "expected": "rejected",
+      "reason": "malformed",
+      "shopParameter": "factuarea-dev.myshopify.com",
+      "token": "eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJpc3MiOiJodHRwczovL2ZhY3R1YXJlYS1kZXYubXlzaG9waWZ5LmNvbS9hZG1pbiIsImRlc3QiOiJodHRwczovL2ZhY3R1YXJlYS1kZXYubXlzaG9waWZ5LmNvbSIsImF1ZCI6InRlc3QtY2xpZW50LWlkLW5vdC1hLXJlYWwtb25lIiwic3ViIjoiNDIiLCJleHAiOjE3NjcyMjU2NjAsIm5iZiI6MTc2NzIyNTYwMCwiaWF0IjoxNzY3MjI1NjAwLCJqdGkiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJzaWQiOiIwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxIn0."
+    },
+    {
+      "name": "algorithm-hs512",
+      "description": "Signed with HMAC-SHA512 rather than SHA256. The secret is right and the shape is right; the algorithm is not the one App Bridge uses, so it is refused rather than negotiated.",
+      "expected": "rejected",
+      "reason": "malformed",
+      "shopParameter": "factuarea-dev.myshopify.com",
+      "token": "eyJhbGciOiJIUzUxMiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJodHRwczovL2ZhY3R1YXJlYS1kZXYubXlzaG9waWZ5LmNvbS9hZG1pbiIsImRlc3QiOiJodHRwczovL2ZhY3R1YXJlYS1kZXYubXlzaG9waWZ5LmNvbSIsImF1ZCI6InRlc3QtY2xpZW50LWlkLW5vdC1hLXJlYWwtb25lIiwic3ViIjoiNDIiLCJleHAiOjE3NjcyMjU2NjAsIm5iZiI6MTc2NzIyNTYwMCwiaWF0IjoxNzY3MjI1NjAwLCJqdGkiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJzaWQiOiIwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxIn0.Nz37rW_dRL4Bf5IOkJ4OSF8fD3ATfqiRtUVVOtqoYXo6SDunmj-jrTrA_TGeqjarWJcvTgwdRzCcUYAeS2i1Iw"
+    },
+    {
+      "name": "issuer-names-another-store",
+      "description": "dest names the installed store and iss names a different one. Shopify never mints such a token, and if one arrived there would be no honest way to say which store it is about.",
+      "expected": "rejected",
+      "reason": "issuer",
+      "shopParameter": "factuarea-dev.myshopify.com",
+      "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJodHRwczovL2ZhY3R1YXJlYS1zZWNvbmQubXlzaG9waWZ5LmNvbS9hZG1pbiIsImRlc3QiOiJodHRwczovL2ZhY3R1YXJlYS1kZXYubXlzaG9waWZ5LmNvbSIsImF1ZCI6InRlc3QtY2xpZW50LWlkLW5vdC1hLXJlYWwtb25lIiwic3ViIjoiNDIiLCJleHAiOjE3NjcyMjU2NjAsIm5iZiI6MTc2NzIyNTYwMCwiaWF0IjoxNzY3MjI1NjAwLCJqdGkiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJzaWQiOiIwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxIn0.TKMorKosWNCeRvxi01CVdCBLBofT2a4OPjKMlNJ5XNY"
+    },
+    {
+      "name": "destination-is-not-a-shop-domain",
+      "description": "dest points at a host that is not a permanent Shopify store domain. Refused rather than trimmed until it looks like one: reshaping a foreign domain would serve a store that is not the merchant.",
+      "expected": "rejected",
+      "reason": "destination",
+      "shopParameter": "factuarea-dev.myshopify.com",
+      "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJodHRwczovL2ZhY3R1YXJlYS1kZXYubXlzaG9waWZ5LmNvbS9hZG1pbiIsImRlc3QiOiJodHRwczovL2V2aWwuZXhhbXBsZS5jb20iLCJhdWQiOiJ0ZXN0LWNsaWVudC1pZC1ub3QtYS1yZWFsLW9uZSIsInN1YiI6IjQyIiwiZXhwIjoxNzY3MjI1NjYwLCJuYmYiOjE3NjcyMjU2MDAsImlhdCI6MTc2NzIyNTYwMCwianRpIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwic2lkIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMSJ9.VnVp6UpzVICykjllz_CSHqpsbWiYHEtoVKVwMGxQKSc"
+    },
+    {
+      "name": "destination-with-userinfo",
+      "description": "dest written so a human reader sees the store domain and a URL parser sees another host entirely. The userinfo check is what separates the two.",
+      "expected": "rejected",
+      "reason": "destination",
+      "shopParameter": "factuarea-dev.myshopify.com",
+      "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJodHRwczovL2ZhY3R1YXJlYS1kZXYubXlzaG9waWZ5LmNvbS9hZG1pbiIsImRlc3QiOiJodHRwczovL2ZhY3R1YXJlYS1kZXYubXlzaG9waWZ5LmNvbUBldmlsLmV4YW1wbGUuY29tIiwiYXVkIjoidGVzdC1jbGllbnQtaWQtbm90LWEtcmVhbC1vbmUiLCJzdWIiOiI0MiIsImV4cCI6MTc2NzIyNTY2MCwibmJmIjoxNzY3MjI1NjAwLCJpYXQiOjE3NjcyMjU2MDAsImp0aSI6IjAwMDAwMDAwLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDAwMSIsInNpZCI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDEifQ.7Z1VQURbUXTO5KFguvH7HzDG21w6t1iPP33icsUwujE"
+    },
+    {
+      "name": "destination-with-userinfo-before-the-shop-domain",
+      "description": "The mirror image of the case above, and the one the userinfo check exists for: the hostname really is the installed store, so the shop-domain pattern passes, and the credentials in front of it are what a naive reader would miss.",
+      "expected": "rejected",
+      "reason": "destination",
+      "shopParameter": "factuarea-dev.myshopify.com",
+      "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJodHRwczovL2ZhY3R1YXJlYS1kZXYubXlzaG9waWZ5LmNvbS9hZG1pbiIsImRlc3QiOiJodHRwczovL2V2aWwuZXhhbXBsZS5jb21AZmFjdHVhcmVhLWRldi5teXNob3BpZnkuY29tIiwiYXVkIjoidGVzdC1jbGllbnQtaWQtbm90LWEtcmVhbC1vbmUiLCJzdWIiOiI0MiIsImV4cCI6MTc2NzIyNTY2MCwibmJmIjoxNzY3MjI1NjAwLCJpYXQiOjE3NjcyMjU2MDAsImp0aSI6IjAwMDAwMDAwLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDAwMSIsInNpZCI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDEifQ.d5I8WWa2VoOp-JYghz_gR7Lq0Nn2w8lH4XNeeqZasXA"
+    },
+    {
+      "name": "two-segments",
+      "description": "A token missing its signature segment altogether.",
+      "expected": "rejected",
+      "reason": "malformed",
+      "shopParameter": "factuarea-dev.myshopify.com",
+      "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJodHRwczovL2ZhY3R1YXJlYS1kZXYubXlzaG9waWZ5LmNvbS9hZG1pbiIsImRlc3QiOiJodHRwczovL2ZhY3R1YXJlYS1kZXYubXlzaG9waWZ5LmNvbSIsImF1ZCI6InRlc3QtY2xpZW50LWlkLW5vdC1hLXJlYWwtb25lIiwic3ViIjoiNDIiLCJleHAiOjE3NjcyMjU2NjAsIm5iZiI6MTc2NzIyNTYwMCwiaWF0IjoxNzY3MjI1NjAwLCJqdGkiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJzaWQiOiIwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxIn0"
+    },
+    {
+      "name": "payload-is-not-an-object",
+      "description": "A correctly signed token whose payload decodes to null. typeof null is object in JavaScript, so a bare typeof check would let it through and then read every claim as undefined.",
+      "expected": "rejected",
+      "reason": "malformed",
+      "shopParameter": "factuarea-dev.myshopify.com",
+      "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.bnVsbA.L7zTdzOmiMiRfhpxaS9reQAVPpJluylktyG7h0tWVvM"
+    },
+    {
+      "name": "expiry-is-a-string",
+      "description": "Correctly signed, with exp carried as the string \"1767225660\" rather than a number. An arithmetic comparison against a string is false for every number, so without a type check this token would never expire.",
+      "expected": "rejected",
+      "reason": "malformed",
+      "shopParameter": "factuarea-dev.myshopify.com",
+      "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJodHRwczovL2ZhY3R1YXJlYS1kZXYubXlzaG9waWZ5LmNvbS9hZG1pbiIsImRlc3QiOiJodHRwczovL2ZhY3R1YXJlYS1kZXYubXlzaG9waWZ5LmNvbSIsImF1ZCI6InRlc3QtY2xpZW50LWlkLW5vdC1hLXJlYWwtb25lIiwic3ViIjoiNDIiLCJleHAiOiIxNzY3MjI1NjYwIiwibmJmIjoxNzY3MjI1NjAwLCJpYXQiOjE3NjcyMjU2MDAsImp0aSI6IjAwMDAwMDAwLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDAwMSIsInNpZCI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDEifQ.KzOZ0LKg5XD90Qp97ggWSnxMOlQeBHs0p3ZxSMiIITQ"
+    },
+    {
+      "name": "no-token-presented",
+      "description": "No Authorization header, or one carrying no bearer value. Not the same event as a wrong token, and reported separately so a log can tell an unauthenticated request from a forged one.",
+      "expected": "rejected",
+      "reason": "absent",
+      "shopParameter": "factuarea-dev.myshopify.com",
+      "token": null
+    }
+  ]
+}

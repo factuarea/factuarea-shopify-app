@@ -1,0 +1,67 @@
+Factuarea Shopify App — Proprietary Licence
+
+Copyright (c) 2026 Factuarea. All rights reserved.
+
+1. Ownership
+
+   This software, including its source code, configuration, documentation and
+   every other file in this repository (together, the "Software"), is the
+   exclusive property of Factuarea. Factuarea retains all right, title and
+   interest in and to the Software, including all intellectual property rights.
+
+2. No licence granted
+
+   No licence, express or implied, is granted by the publication of this
+   repository. Except as stated in section 3, no person or entity may use, copy,
+   modify, merge, publish, distribute, sublicense, sell, lease, rent, reproduce,
+   display, perform, transmit, host, create derivative works of, reverse
+   engineer, decompile or disassemble the Software, in whole or in part, in any
+   medium, without the prior written permission of Factuarea.
+
+3. Permitted use by Factuarea personnel
+
+   Individuals and entities acting under a written agreement with Factuarea may
+   use, reproduce and modify the Software solely to build, test, operate and
+   maintain the Factuarea service and the Shopify application published by
+   Factuarea, and solely for as long as that agreement remains in force. Any
+   other use requires prior written permission.
+
+4. Distribution of the application
+
+   The Software is deployed by Factuarea as a hosted application and as a
+   container image. It is not published to any package registry and is not
+   offered for redistribution. Merchants who install the Factuarea application
+   from the Shopify App Store receive a service, not a copy of the Software, and
+   receive no rights in the Software.
+
+5. Third-party components
+
+   The Software declares no third-party runtime dependencies. Any third-party
+   component used to build or test it remains governed by its own licence, and
+   nothing in this document alters those terms.
+
+6. Trademarks
+
+   "Factuarea" and the Factuarea logo are trademarks of Factuarea. "Shopify" is
+   a trademark of Shopify Inc., which does not sponsor or endorse the Software.
+   This licence grants no rights in any trademark.
+
+7. No warranty
+
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+   FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+
+8. Limitation of liability
+
+   TO THE MAXIMUM EXTENT PERMITTED BY APPLICABLE LAW, IN NO EVENT SHALL
+   FACTUAREA BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN
+   ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+   WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+9. Governing law
+
+   This licence is governed by the laws of Spain, without regard to its conflict
+   of law provisions.
+
+Contact: Factuarea — info@factuarea.com

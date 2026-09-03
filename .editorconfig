@@ -1,0 +1,27 @@
+# Line endings and encoding are fixed here so the English-only gate compares the
+# same bytes on every machine: a file checked out with CRLF or written in a
+# non-UTF-8 encoding turns an accented character into a byte sequence the gate
+# would either miss or report at the wrong column, and that gate is one of the
+# four properties the App Store review is passed on.
+#
+# It is also the only formatter this repository has. Measured against the sibling
+# package `factuarea-n8n-nodes` on 2026-09-03: it declares no formatter
+# dependency at all — no Prettier, no ESLint, no Biome — and its whole formatting
+# contract is this file. The same choice is made here on purpose, because
+# `package.json` promises ZERO third-party runtime dependencies and a formatter
+# that nobody can run in CI without installing it is a promise no gate keeps.
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+indent_style = tab
+
+[*.{json,yml,yaml,md,toml}]
+indent_style = space
+indent_size = 2
+
+[*.md]
+trim_trailing_whitespace = false

@@ -1,0 +1,20 @@
+{
+  "secret": "shpss_invented_for_tests_not_a_real_secret",
+  "cases": [
+    {
+      "fixture": "customers-data-request.json",
+      "valid": "scmJijNoc+nwpwey+GhKr+ovrApg+GZOurHE3Usu2lE=",
+      "tampered": "ScmJijNoc+nwpwey+GhKr+ovrApg+GZOurHE3Usu2lE="
+    },
+    {
+      "fixture": "customers-redact.json",
+      "valid": "uP4LCsHTEUoEjj9tnj5oQ7FNRkvkMpE2zFg38J6evAI=",
+      "tampered": "UP4LCsHTEUoEjj9tnj5oQ7FNRkvkMpE2zFg38J6evAI="
+    },
+    {
+      "fixture": "shop-redact.json",
+      "valid": "g6m2xDXRwpB97hAA2o2HAJUnEc1TAfps7yFaafnu1s8=",
+      "tampered": "G6m2xDXRwpB97hAA2o2HAJUnEc1TAfps7yFaafnu1s8="
+    }
+  ]
+}

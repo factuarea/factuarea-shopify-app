@@ -1,0 +1,34 @@
+# Self-check fixture: the manifest the no-paywall gate MUST report.
+#
+# It is a copy of the shape of `shopify.app.toml` with the three things this app
+# never declares added to it, one per group of the enumeration:
+#
+#   1. a `[billing]` table, which is how a price would be declared;
+#   2. a `price` key, which is the amount itself;
+#   3. a `read_own_subscription_contracts` scope, which is a permission that only
+#      makes sense where money moves.
+#
+# The legitimate parts are kept verbatim — including `[[webhooks.subscriptions]]`,
+# which is where the compliance receivers live and which the gate must NOT report.
+# A fixture that dropped them would prove the gate goes red without proving it
+# goes red for the right reason.
+
+name = "Factuarea"
+handle = "factuarea"
+client_id = "fixture-client-id"
+application_url = "https://fixture.example"
+embedded = true
+
+[access_scopes]
+scopes = "read_orders,read_customers,read_own_subscription_contracts"
+
+[billing]
+price = "9.99"
+interval = "EVERY_30_DAYS"
+
+[webhooks]
+api_version = "2026-01"
+
+[[webhooks.subscriptions]]
+compliance_topics = ["customers/data_request"]
+uri = "/webhooks/customers/data_request"

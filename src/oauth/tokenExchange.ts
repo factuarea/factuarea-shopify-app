@@ -1,0 +1,380 @@
+import { REQUESTED_SCOPES } from '../contract/constants.js';
+import { loadConfig, type AppConfig } from '../config/env.js';
+import { ADMIN_REQUEST_TIMEOUT_MS, type AdminFetch } from '../admin/graphqlClient.js';
+
+/**
+ * Exchange of an authorisation code for a store's access token.
+ *
+ * This is the second half of the install leg (`src/contract/constants.ts`
+ * section 1): the merchant has approved the permission screen, Shopify has sent
+ * the browser back to `ROUTES.oauthCallback` with a one-time code, and this
+ * module turns that code into the offline access token this app stores. It is
+ * the ONLY place in the repository that talks to the OAuth token endpoint, and
+ * the only place a token exists in the clear.
+ *
+ *
+ * ## NOTHING FROM THIS MODULE IS EVER LOGGED
+ *
+ * Two values pass through here and neither may reach a log, a message, an error
+ * or a screen, in whole or in part:
+ *
+ *   - the AUTHORISATION CODE, which is a bearer credential until it is spent:
+ *     anyone holding it can complete the exchange against the same application
+ *     and obtain the same token;
+ *   - the ACCESS TOKEN, which is the store.
+ *
+ * So this module contains no `console` call of any kind, and every failure it
+ * raises names the STORE, the HTTP STATUS or the OPERATION and never a value.
+ * That is the same prohibition `src/contract/errors.ts` states for the typed
+ * catalogue, restated here because this file holds the two values the
+ * prohibition is really about. The `check:no-buyer-pii` gate sweeps the
+ * arguments of every durable write in `src/`, which is a second, mechanical
+ * reason not to reach for a debug line here.
+ *
+ *
+ * ## Why the failure type is local and not one of the seven
+ *
+ * `ShopifyAppErrorCode` in `src/contract/errors.ts` is a CLOSED set of seven
+ * codes, each of which maps to an answer this app gives an HTTP caller. A
+ * provider that refuses the exchange is not one of them: it is not an invalid
+ * signature, not a rejected state, not a revoked credential of a token this app
+ * already holds. Widening a closed catalogue to fit one caller is how a
+ * catalogue stops meaning anything, so this module declares its own
+ * {@link TokenExchangeRejected} — the same choice `TokenCipherError`
+ * (`src/sessions/encryption.ts`) and `ApiVersionExpiringSoon`
+ * (`src/admin/apiVersion.ts`) already made for the same reason.
+ *
+ *
+ * ## Why the deadline is not optional
+ *
+ * The exchange sits between the merchant and the redirect that ends the install:
+ * the browser is waiting on it. A request with no deadline holds that browser
+ * open for as long as Shopify feels like taking, and the merchant reads it as an
+ * app that hangs on install. The deadline is
+ * {@link ADMIN_REQUEST_TIMEOUT_MS}, imported from the Admin client rather than
+ * respelled here: the two calls go to the same provider and giving them two
+ * different patiences would be a difference nobody decided.
+ */
+
+/**
+ * The exchange, as its callers hold it.
+ *
+ * `src/oauth/callback.ts` takes one of these injected so it can be driven
+ * without a network; production passes the one {@link createTokenExchange}
+ * builds.
+ */
+export type TokenExchange = (shop: string, code: string) => Promise<string>;
+
+/**
+ * The transport, narrowed to what this module uses.
+ *
+ * It is `AdminFetch` under another name rather than a structurally identical
+ * twin: the shape a caller has to satisfy is the same one the Admin client
+ * already froze (`src/admin/graphqlClient.ts`), and two declarations of one
+ * shape are two things to keep in step for no gain. `globalThis.fetch` satisfies
+ * it, which is the default and the reason this package still has zero runtime
+ * dependencies.
+ */
+export type TokenExchangeFetch = AdminFetch;
+
+/** What the exchange needs from outside itself. */
+export interface TokenExchangeDependencies {
+	/** The one Shopify application's credentials. Never logged, never in a message. */
+	readonly config: Pick<AppConfig, 'shopifyClientId' | 'shopifyClientSecret'>;
+	/** Transport. Defaults to Node's global `fetch`. */
+	readonly fetch?: TokenExchangeFetch;
+	/** Deadline for the exchange. Defaults to {@link ADMIN_REQUEST_TIMEOUT_MS}. */
+	readonly timeoutMs?: number;
+}
+
+/**
+ * The exchange refused to produce a usable access token.
+ *
+ * A plain `Error` and not one of the seven codes of `src/contract/errors.ts`,
+ * for the reason written at the top of this file. `status` is the HTTP status
+ * Shopify answered with, or `null` when the request never got one — a timeout or
+ * a transport failure — because "no status" and "status 0" are different facts
+ * and an operator reading a log should be able to tell them apart.
+ *
+ * NO MESSAGE BUILT HERE CONTAINS THE AUTHORISATION CODE, THE ACCESS TOKEN, THE
+ * APPLICATION SECRET OR THE RESPONSE BODY. The body is excluded on purpose and
+ * not by oversight: an OAuth error body echoes the parameters it was sent, which
+ * is how a rejected exchange ends up putting a live authorisation code into a
+ * log file that has a different set of readers than the code does.
+ */
+export class TokenExchangeRejected extends Error {
+	/** HTTP status Shopify answered with, or `null` when no answer arrived. */
+	public readonly status: number | null;
+
+	/** Store the exchange was for. Not a secret: the merchant chose it and it travels in every notice. */
+	public readonly shopDomain: string;
+
+	public constructor(shopDomain: string, status: number | null, message: string) {
+		super(message);
+		this.name = 'TokenExchangeRejected';
+		this.shopDomain = shopDomain;
+		this.status = status;
+	}
+
+	/** Shopify answered, and the answer was not a success. */
+	public static providerRefused(shopDomain: string, status: number): TokenExchangeRejected {
+		return new TokenExchangeRejected(
+			shopDomain,
+			status,
+			`Shopify refused to exchange the authorisation code for ${shopDomain} and answered HTTP ${status}, so ` +
+				'no access token was obtained and no session was stored. An authorisation code may only be spent ' +
+				'once and expires within minutes, so the usual cause is a return that was replayed or opened late; ' +
+				'the other cause is that SHOPIFY_CLIENT_ID and SHOPIFY_CLIENT_SECRET are not the credentials of the ' +
+				'application this store authorised. Open the app again from the Shopify admin to start a fresh ' +
+				'authorisation, and if it keeps failing, check both keys against the Partner Dashboard.',
+		);
+	}
+
+	/** Shopify answered with a success status and a body this module could not read as a token grant. */
+	public static malformedGrant(shopDomain: string, status: number, problem: string): TokenExchangeRejected {
+		return new TokenExchangeRejected(
+			shopDomain,
+			status,
+			`Shopify answered HTTP ${status} to the authorisation code exchange for ${shopDomain}, but ${problem} ` +
+				'so no access token was obtained and no session was stored. A success without a usable token would ' +
+				'otherwise store a record that looks connected and refuses every call. Open the app again from the ' +
+				'Shopify admin to start a fresh authorisation; if it repeats, check the Shopify status page and that ' +
+				'no proxy is rewriting the response of this deployment.',
+		);
+	}
+
+	/** The grant arrived, and it grants less than this app asked for. */
+	public static insufficientScopes(shopDomain: string, status: number, granted: string): TokenExchangeRejected {
+		return new TokenExchangeRejected(
+			shopDomain,
+			status,
+			`The authorisation granted for ${shopDomain} covers "${granted}", which does not include every ` +
+				`permission this app requested ("${REQUESTED_SCOPES.join(', ')}"), so the token was discarded and ` +
+				'no session was stored. A token that grants less than the app needs fails later, one screen at a ' +
+				'time, instead of here. Check that the access scopes in shopify.app.toml match ' +
+				'src/contract/constants.ts, then open the app again from the Shopify admin to authorise with the ' +
+				'full set.',
+		);
+	}
+
+	/** The exchange did not finish within the deadline. */
+	public static timedOut(shopDomain: string, timeoutMs: number): TokenExchangeRejected {
+		return new TokenExchangeRejected(
+			shopDomain,
+			null,
+			`Shopify did not answer the authorisation code exchange for ${shopDomain} within ${timeoutMs} ms, so ` +
+				'the request was abandoned and no session was stored. The deadline exists because the browser of the ' +
+				'merchant is waiting on this call. Open the app again from the Shopify admin to retry: this failure ' +
+				'says nothing about whether the store or the credentials are healthy.',
+		);
+	}
+
+	/** The request never produced a readable answer at all. */
+	public static transportFailed(shopDomain: string, detail: string): TokenExchangeRejected {
+		return new TokenExchangeRejected(
+			shopDomain,
+			null,
+			`The authorisation code exchange for ${shopDomain} produced no readable answer, so no session was ` +
+				`stored: ${detail} Check that this deployment can reach ${shopDomain} over HTTPS and that no proxy ` +
+				'is rewriting the response, then open the app again from the Shopify admin.',
+		);
+	}
+}
+
+/**
+ * Build an exchange over an injected transport and configuration.
+ *
+ * This is what `src/index.ts` wires and what the tests drive. It exists so the
+ * exchange can be exercised without a network and without an environment, which
+ * is the same injection point convention `createAdminGraphQLClient` and
+ * `createSessionStore` already use.
+ */
+export function createTokenExchange(dependencies: TokenExchangeDependencies): TokenExchange {
+	const transport = dependencies.fetch ?? globalThis.fetch;
+	const timeoutMs = dependencies.timeoutMs ?? ADMIN_REQUEST_TIMEOUT_MS;
+	const { shopifyClientId, shopifyClientSecret } = dependencies.config;
+
+	return async function exchange(shop: string, code: string): Promise<string> {
+		// The signal is the authority on WHY the call ended, not the shape of the
+		// rejection: a timed-out `fetch` rejects with an AbortError whose cause is
+		// a TimeoutError in some runtimes and with the TimeoutError itself in
+		// others, so branching on either name misreports a timeout as a network
+		// failure on the runtime that spells it the other way. Same reasoning, and
+		// same code, as `src/admin/graphqlClient.ts`.
+		const signal = AbortSignal.timeout(timeoutMs);
+
+		let response: Awaited<ReturnType<TokenExchangeFetch>>;
+
+		try {
+			response = await transport(tokenEndpoint(shop), {
+				method: 'POST',
+				headers: {
+					'Content-Type': 'application/json',
+					Accept: 'application/json',
+				},
+				body: JSON.stringify({
+					client_id: shopifyClientId,
+					client_secret: shopifyClientSecret,
+					code,
+				}),
+				signal,
+			});
+		} catch (cause) {
+			if (signal.aborted) {
+				throw TokenExchangeRejected.timedOut(shop, timeoutMs);
+			}
+
+			throw TokenExchangeRejected.transportFailed(
+				shop,
+				`the request failed before any answer arrived (${reasonOf(cause)}).`,
+			);
+		}
+
+		// The status is checked BEFORE the body is read, and the body of a refusal
+		// is never read at all. Shopify answers a refused exchange with a body that
+		// echoes what it was sent; reading it to "improve the message" is how a
+		// live authorisation code reaches a log.
+		if (response.status < 200 || response.status > 299) {
+			throw TokenExchangeRejected.providerRefused(shop, response.status);
+		}
+
+		let body: string;
+
+		try {
+			body = await response.text();
+		} catch (cause) {
+			throw TokenExchangeRejected.transportFailed(shop, `the answer could not be read (${reasonOf(cause)}).`);
+		}
+
+		const grant = parseGrant(shop, response.status, body);
+
+		assertScopesCoverRequest(shop, response.status, grant.scope);
+
+		return grant.accessToken;
+	};
+}
+
+/**
+ * Exchange an authorisation code for a store's access token.
+ *
+ * This is the signature frozen in `src/contract/constants.ts` section 2, kept
+ * exactly as frozen. It reads the environment and uses the global transport, so
+ * it is the convenience form; anything that needs to inject either — the
+ * callback handler, every test — builds one with {@link createTokenExchange}
+ * instead.
+ *
+ * @param shop Permanent `<store>.myshopify.com` domain, already normalised by `normalizeShopDomain`.
+ * @param code The one-time authorisation code from the return. Spent by this call; never logged.
+ *
+ * @returns The store's offline access token, in the clear. The caller encrypts it before it touches disk.
+ *
+ * @throws {TokenExchangeRejected} when Shopify refuses, answers something this
+ *   module cannot read as a token grant, grants less than was requested, or does
+ *   not answer within the deadline.
+ * @throws {ConfigurationIncomplete} when the environment does not describe a runnable app.
+ */
+export function exchangeCodeForToken(shop: string, code: string): Promise<string> {
+	return createTokenExchange({ config: loadConfig() })(shop, code);
+}
+
+/**
+ * The OAuth token endpoint of one store.
+ *
+ * The ONLY place this address is composed. It is `/admin/oauth/access_token` and
+ * it is NOT an Admin API path: it carries no API version, it is not versioned by
+ * Shopify, and it is not the legacy REST style the `check:legacy-calls` gate
+ * sweeps for. The gate matches paths ending in `.json`, so this one is outside
+ * its pattern by shape rather than by an exemption — which is the right way to
+ * be outside it.
+ */
+function tokenEndpoint(shop: string): string {
+	return `https://${shop}/admin/oauth/access_token`;
+}
+
+/** What a successful exchange yields. */
+interface TokenGrant {
+	readonly accessToken: string;
+	readonly scope: string;
+}
+
+/**
+ * Turn a success body into a grant, or into the right typed failure.
+ *
+ * An absent, empty or non-string `access_token` is a REJECTION and not a value
+ * to pass on. `encryptToken` refuses an empty string for exactly this reason
+ * (`TokenCipherError.emptyPlaintext()`, `src/sessions/encryption.ts`), and being
+ * refused there would be a correct outcome reached one layer too late: the state
+ * would already be spent and the failure would name the cipher instead of the
+ * exchange.
+ */
+function parseGrant(shop: string, status: number, body: string): TokenGrant {
+	let payload: unknown;
+
+	try {
+		payload = JSON.parse(body);
+	} catch {
+		throw TokenExchangeRejected.malformedGrant(shop, status, 'the body was not JSON,');
+	}
+
+	if (typeof payload !== 'object' || payload === null) {
+		throw TokenExchangeRejected.malformedGrant(shop, status, 'the body was not a JSON object,');
+	}
+
+	const record = payload as Record<string, unknown>;
+	const accessToken = record['access_token'];
+	const scope = record['scope'];
+
+	if (typeof accessToken !== 'string' || accessToken === '') {
+		throw TokenExchangeRejected.malformedGrant(shop, status, 'it carried no access token,');
+	}
+
+	if (typeof scope !== 'string') {
+		throw TokenExchangeRejected.malformedGrant(shop, status, 'it did not say which permissions were granted,');
+	}
+
+	return { accessToken, scope };
+}
+
+/**
+ * Refuse a grant that covers less than this app asked for.
+ *
+ * CONTAINMENT and not equality: Shopify may grant more than was requested — a
+ * store that authorised a wider set earlier keeps it — and rejecting that would
+ * refuse a perfectly usable token. What may not happen is the other direction,
+ * because a token missing `read_orders` produces an app that installs cleanly
+ * and then fails on every screen, which is the failure that costs a support
+ * ticket instead of a redirect.
+ *
+ * The comparison is on exact scope names. Shopify's `write_x` implies `read_x`,
+ * and this check would not see that — which is correct here rather than a gap:
+ * `REQUESTED_SCOPES` is two READ scopes, `loadConfig` refuses an environment
+ * that declares anything else, and `check:manifest` refuses a `shopify.app.toml`
+ * that declares anything else. There is no configuration this app accepts in
+ * which the implication could arise.
+ */
+function assertScopesCoverRequest(shop: string, status: number, granted: string): void {
+	const grantedScopes = new Set(
+		granted
+			.split(',')
+			.map((scope) => scope.trim())
+			.filter((scope) => scope !== ''),
+	);
+
+	if (REQUESTED_SCOPES.every((scope) => grantedScopes.has(scope))) {
+		return;
+	}
+
+	throw TokenExchangeRejected.insufficientScopes(shop, status, [...grantedScopes].join(', '));
+}
+
+/**
+ * A cause described in one short clause, with no value in it.
+ *
+ * `Error.message` is used when there is one because a transport failure names
+ * DNS, TLS or a reset connection and that is what an operator needs; anything
+ * else is described by its type, because stringifying an unknown throw is how a
+ * value nobody inspected ends up in a log.
+ */
+function reasonOf(cause: unknown): string {
+	return cause instanceof Error ? cause.message : `a non-error value of type ${typeof cause} was thrown`;
+}

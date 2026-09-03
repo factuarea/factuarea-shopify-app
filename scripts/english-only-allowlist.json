@@ -1,0 +1,16 @@
+{
+  "THE REASON IS THE KEY, and this first entry is the rule the other two live under. This list is ONLY for proper nouns and for Spanish tax vocabulary that is not translated. Moving a real finding here - a label, a help text, an error message, a paragraph of the listing copy that happens to be in Spanish - is EXACTLY WHAT THIS GATE EXISTS TO PREVENT: the gate would go on catching new arrivals while quietly certifying the Spanish that is already shipping, which is worse than having no gate at all, because a green run would then mean something it does not mean. If a string is human-visible and Spanish, the only correct move is to write it in English. A term whitens ITSELF and nothing else, so one allowed proper noun is never a free pass for the sentence wrapped around it.": [],
+
+  "Official Spanish names that an English text NAMES rather than translates: the country, the full legal name of the tax authority, and what the Spanish tax identifier stands for. An invented English rendering would name a country, an institution and a document that do not exist, and the merchant reads these words on the paper the authority issued. They are here because they carry the accented letters the sweep reports; without an entry they would be findings on every run of the privacy policy and the protected-data dossier. A city name with an accent is added the day it appears in a document, not before.": [
+    "España",
+    "Agencia Estatal de Administración Tributaria",
+    "Número de Identificación Fiscal"
+  ],
+
+  "Names of this product and of the Spanish institutions and regimes it talks about, which stay in Spanish because they are names. They report NOTHING under today's two signals - no accented letter, no enumerated word - so removing them would change no outcome. They are listed anyway as the written answer to 'what is allowed to stay in Spanish', kept next to the gate instead of in somebody's memory, and so that a future addition to the vocabulary cannot turn the product's own name into a finding. One name that belongs in this family is deliberately ABSENT: the three-letter acronym of the Spanish tax identifier. It reports nothing either, and listing it would have a side effect - terms are removed as plain substrings, case-insensitively, so those three letters would be cut out of the middle of the ordinary English word 'manifest' on every file this gate reads.": [
+    "Factuarea",
+    "VeriFactu",
+    "AEAT",
+    "Agencia Tributaria"
+  ]
+}

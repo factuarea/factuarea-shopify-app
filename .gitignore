@@ -1,0 +1,16 @@
+# Installed dependencies. `package-lock.json` IS tracked: `npm ci` — the only
+# reproducible install, and the one CI runs — refuses to run without it.
+node_modules/
+
+# Compiled output. Rebuilt by `npm run build` from `src/` and `test/`.
+dist/
+
+# Real environment files never enter the repository. `.env.example` does, and it
+# carries placeholder values only; `src/config/env.ts` refuses to start on any
+# value still beginning with `replace-me`.
+.env
+.env.*
+!.env.example
+
+*.log
+.DS_Store

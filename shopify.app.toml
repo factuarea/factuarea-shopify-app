@@ -1,0 +1,139 @@
+# Shopify application manifest — Shopify CLI 3.x format.
+#
+# This file is what SHOPIFY reads. It decides which permissions the install screen
+# asks the merchant for, which Admin API version a webhook body is serialised
+# with, and — the expensive one — which addresses the three mandatory compliance
+# notices are delivered to. The code is what answers at those addresses. Nothing
+# in the platform compares the two, so a path renamed on one side and not the
+# other produces an app whose compliance webhooks are called at an address that
+# answers 404; the App Store review reads a 404 as "does not answer 401", because
+# it is not a 401, and the submission is suspended.
+#
+# `scripts/check-app-manifest.mjs` (`npm run check:manifest`, and the sixth link
+# of `npm run verify`) is what makes that impossible to do quietly. It compares
+# three points against the frozen constants of `src/contract/constants.ts`:
+#
+#   1. `[access_scopes] scopes`      against `REQUESTED_SCOPES`
+#   2. `[webhooks] api_version`      against `DEFAULT_ADMIN_API_VERSION`
+#   3. the three `uri` values below  against `ROUTES` via `WEBHOOK_TOPICS`
+#
+# Every value here is therefore COPIED FROM THE CODE and from nowhere else. If one
+# of them has to change, it changes in `src/contract/constants.ts` and here, in the
+# same commit; the gate is what turns "in the same commit" from an intention into a
+# fact.
+#
+# ## Three values a maintainer fills in, and they are the only three
+#
+# `client_id`, `application_url` and the two `redirect_urls` are properties of a
+# DEPLOYMENT, not of this repository: they are the identity Shopify issued in the
+# Partner Dashboard and the public address the app is served from. They are left as
+# `replace-me…` placeholders on purpose, using the same convention as
+# `.env.example`, so that a manifest that was copied and never filled in is
+# obvious rather than plausible. Registering the application and provisioning that
+# address are maintainer actions with a runbook and not tasks of this repository —
+# `docs/SUBMISSION.md`, section 1, says why.
+#
+# `client_id` here MUST be the same client id the running app reads from
+# `SHOPIFY_CLIENT_ID`. There is exactly ONE Shopify application (see
+# `src/contract/constants.ts`, section 1); a manifest pointing at a second one
+# would install an app whose session tokens this deployment cannot verify.
+
+name = "Factuarea"
+handle = "factuarea"
+
+# From the Partner Dashboard, and equal to SHOPIFY_CLIENT_ID in the environment.
+client_id = "replace-me-with-the-shopify-application-client-id"
+
+# The public HTTPS base URL of this deployment, and equal to APP_URL in the
+# environment. It is what the admin frames and what a launch arrives at.
+application_url = "replace-me-with-the-public-https-base-url-of-this-app"
+
+# The app renders inside the Shopify admin. `src/http/securityHeaders.ts` emits the
+# framing directive that permits exactly that store and the admin, and deliberately
+# emits no legacy frame-blocking header alongside it: the two together leave the
+# admin showing a blank panel, which is a rejection whose cause is invisible.
+embedded = true
+
+[access_scopes]
+# EXACTLY `REQUESTED_SCOPES` in `src/contract/constants.ts`, which is in turn equal
+# to `ShopifyOAuthAdapter::REQUIRED_SCOPES` in the Factuarea backend. Both
+# authorisation legs run against this one application, so a set that differs on
+# either side makes the backend's credential leg show the merchant a second consent
+# screen — the thing the two-leg design exists to avoid.
+#
+# Read-only, and only these two. No write permission of any kind is requested.
+scopes = "read_orders,read_customers"
+
+# Tokens are obtained through the app's own authorisation leg, not granted at
+# install time: the launch entry point mints a single-use state and redirects to
+# the permission screen, which is what makes the authorisation the FIRST thing that
+# happens after an install.
+use_legacy_install_flow = false
+
+[auth]
+# TWO return addresses on ONE application, and both are needed.
+#
+#   - `<application_url>/auth/callback` — this app's install leg. It is
+#     `ROUTES.oauthCallback`, served by `src/oauth/callback.ts`, and it is what
+#     stores the encrypted store session.
+#   - `<factuarea base url>/oauth/callback/shopify` — the Factuarea backend's
+#     credential leg, `services.shopify.redirect_uri` in the monorepo. It is
+#     started from the embedded screen by a top-level navigation once the merchant
+#     is signed in to Factuarea, and it produces the credential that issues
+#     invoices.
+#
+# Shopify refuses a redirect target that is not registered here, so removing either
+# line breaks one of the two legs — and the second one breaks silently, in the
+# sense that the app keeps installing and simply never invoices anything.
+redirect_urls = [
+  "replace-me-with-the-public-https-base-url-of-this-app/auth/callback",
+  "replace-me-with-the-factuarea-base-url/oauth/callback/shopify",
+]
+
+[webhooks]
+# EXACTLY `DEFAULT_ADMIN_API_VERSION` in `src/contract/constants.ts`, and equal to
+# the backend pin (`integrations.shopify.admin_api_version`). Raising it means
+# moving BOTH, in the same commit, plus adding the new version to
+# `src/admin/versionCalendar.ts` with its published and end-of-support dates.
+# `scripts/check-app-manifest.mjs` fails on a divergence, and the app refuses to
+# start on a version the calendar does not list.
+api_version = "2026-01"
+
+# The three mandatory compliance topics. Every public app must expose them, and the
+# App Store review hits each one with a deliberately WRONG signature and expects
+# exactly 401 — not 403, not 404, not 422 — with no side effect whatsoever.
+# `src/webhooks/complianceGuard.ts` is the single guard that produces that answer,
+# and `test/complianceWebhooks.test.ts` asserts both directions per receiver plus
+# the assertion that actually matters: the store is byte-identical after a
+# rejection.
+#
+# The `uri` values are relative paths, which Shopify resolves against
+# `application_url`. They are `ROUTES.customersDataRequest`, `ROUTES.customersRedact`
+# and `ROUTES.shopRedact`.
+
+[[webhooks.subscriptions]]
+compliance_topics = ["customers/data_request"]
+uri = "/webhooks/customers/data_request"
+
+[[webhooks.subscriptions]]
+compliance_topics = ["customers/redact"]
+uri = "/webhooks/customers/redact"
+
+[[webhooks.subscriptions]]
+compliance_topics = ["shop/redact"]
+uri = "/webhooks/shop/redact"
+
+# Not a compliance topic, and the piece that makes the reinstall test mean
+# anything: it deletes the store session, so the next launch finds nothing and
+# authorises from scratch. It is not sufficient on its own — the notice can be
+# lost, retried and expired — which is why `src/oauth/installEntry.ts` also
+# revalidates a stored credential before serving anything.
+#
+# ORDER TOPICS ARE ABSENT ON PURPOSE. `orders/paid`, `orders/edited`,
+# `refunds/create` and `orders/cancelled` belong to the Factuarea backend
+# connector, which registers and repairs them itself against its own delivery
+# address. Declaring them here would create a second owner for one behaviour and
+# point the deliveries at an app that does not process orders.
+[[webhooks.subscriptions]]
+topics = ["app/uninstalled"]
+uri = "/webhooks/app/uninstalled"

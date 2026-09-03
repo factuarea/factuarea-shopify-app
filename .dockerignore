@@ -1,0 +1,33 @@
+# What NEVER reaches the container build context.
+#
+# The final image must not carry the test tree, the gate scripts, the docs or any
+# environment file. Two mechanisms enforce that and they are NOT interchangeable:
+#
+#   1. this file, which decides what the daemon can even see; and
+#   2. the multi-stage `Dockerfile`, whose runtime stage copies `dist/src` and
+#      nothing else out of the builder.
+#
+# The second is the load-bearing one. This file is the first line, and it is
+# written so the build still works with the repository `tsconfig.json`: that
+# config lists `src`, `test` and `scripts` under `include`, and TypeScript only
+# errors when the TOTAL input list is empty — a missing `test/` or `scripts/`
+# directory compiles `src/` fine. So excluding them here is safe, and it keeps
+# the build context small.
+
+node_modules/
+dist/
+
+test/
+scripts/
+docs/
+
+.env
+.env.*
+
+.git/
+.github/
+.gitignore
+.editorconfig
+
+*.log
+.DS_Store

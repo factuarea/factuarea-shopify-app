@@ -1,0 +1,101 @@
+{
+  "_readme": [
+    "Golden vectors for the Shopify WEBHOOK signature scheme: BASE64(HMAC-SHA256(raw request bytes, application secret)), carried in the x-shopify-hmac-sha256 header.",
+    "Every signature below was computed ONCE with node:crypto by a throwaway script and pasted here as a constant. The test never recomputes them with verifyWebhookSignature.",
+    "That rule is the whole point of the file. A vector produced by the function under test proves only that the function agrees with itself: it would keep agreeing after someone swapped base64 for hex between this scheme and the browser-request one in src/security/browserRequestSignature.ts, and both suites would stay green while neither scheme worked against Shopify.",
+    "The secret is invented for these vectors. It is not, and never was, a real Shopify application secret.",
+    "No buyer personal data appears in any body here. This app stores none (design.md D6) and its fixtures do not introduce any.",
+    "The reserializationCases exist for one assertion: verifying over JSON.parse + JSON.stringify of the body instead of over the received bytes must FAIL. Their bodies are chosen so that re-serialising changes the bytes in the two ways it actually happens - spacing, and integer-like key order."
+  ],
+  "secret": "shpss_test_only_2f7c1a9e4b6d8035_never_a_real_secret",
+  "cases": [
+    {
+      "name": "valid-signature",
+      "why": "The digest was computed over exactly these bytes with exactly this secret.",
+      "body": "{\"shop_id\":548380009,\"shop_domain\":\"factuarea-dev-store.myshopify.com\",\"topic\":\"shop/redact\"}",
+      "signature": "UV6yMuJzYLUbS/rGJoNiK84uMR13d0Ore36GbY+PYfM=",
+      "outcome": "valid"
+    },
+    {
+      "name": "digest-altered-by-one-byte",
+      "why": "One byte of the valid digest was flipped and the result re-encoded, so the header is still well-formed base64 of 32 bytes. The rejection has to come from the comparison, not from the shape check.",
+      "body": "{\"shop_id\":548380009,\"shop_domain\":\"factuarea-dev-store.myshopify.com\",\"topic\":\"shop/redact\"}",
+      "signature": "UF6yMuJzYLUbS/rGJoNiK84uMR13d0Ore36GbY+PYfM=",
+      "outcome": "invalid"
+    },
+    {
+      "name": "body-altered-by-one-byte",
+      "why": "The signature is the genuine one, but one digit of the body changed. This is the direction that matters: a forged notice carrying a captured signature.",
+      "body": "{\"shop_id\":548380010,\"shop_domain\":\"factuarea-dev-store.myshopify.com\",\"topic\":\"shop/redact\"}",
+      "signature": "UV6yMuJzYLUbS/rGJoNiK84uMR13d0Ore36GbY+PYfM=",
+      "outcome": "invalid"
+    },
+    {
+      "name": "signature-absent",
+      "why": "No header at all. This is the case the App Store review probes, and it answers 401 like every other rejection.",
+      "body": "{\"shop_id\":548380009,\"shop_domain\":\"factuarea-dev-store.myshopify.com\",\"topic\":\"shop/redact\"}",
+      "signature": null,
+      "outcome": "absent"
+    },
+    {
+      "name": "signature-empty",
+      "why": "The header is present and empty, which is absence spelled differently and must not be read as a value to compare.",
+      "body": "{\"shop_id\":548380009,\"shop_domain\":\"factuarea-dev-store.myshopify.com\",\"topic\":\"shop/redact\"}",
+      "signature": "",
+      "outcome": "absent"
+    },
+    {
+      "name": "signature-blank",
+      "why": "Whitespace only. Same as empty once trimmed; reported as absent rather than unreadable because that is what a human reading the log would call it.",
+      "body": "{\"shop_id\":548380009,\"shop_domain\":\"factuarea-dev-store.myshopify.com\",\"topic\":\"shop/redact\"}",
+      "signature": "   ",
+      "outcome": "absent"
+    },
+    {
+      "name": "signature-not-base64",
+      "why": "Characters outside the base64 alphabet. Buffer.from(value, 'base64') would silently skip them and decode to something, so the shape has to be checked before decoding.",
+      "body": "{\"shop_id\":548380009,\"shop_domain\":\"factuarea-dev-store.myshopify.com\",\"topic\":\"shop/redact\"}",
+      "signature": "not base64 at all!!",
+      "outcome": "unreadable"
+    },
+    {
+      "name": "signature-too-short",
+      "why": "Well-formed base64 that decodes to 5 bytes. A buffer of the wrong length reaching timingSafeEqual would throw, and this function is not allowed to throw.",
+      "body": "{\"shop_id\":548380009,\"shop_domain\":\"factuarea-dev-store.myshopify.com\",\"topic\":\"shop/redact\"}",
+      "signature": "c2hvcnQ=",
+      "outcome": "unreadable"
+    },
+    {
+      "name": "signature-too-long",
+      "why": "Well-formed base64 that decodes to 48 bytes. The mirror of the case above.",
+      "body": "{\"shop_id\":548380009,\"shop_domain\":\"factuarea-dev-store.myshopify.com\",\"topic\":\"shop/redact\"}",
+      "signature": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH",
+      "outcome": "unreadable"
+    },
+    {
+      "name": "signature-hex-instead-of-base64",
+      "why": "The CORRECT digest of this body, encoded the way the OTHER scheme encodes: lowercase hex. It is 64 characters of the base64 alphabet, so it decodes cleanly to 48 bytes and only the length check catches it. This is the vector that goes red the day someone reuses the browser-request module here.",
+      "body": "{\"shop_id\":548380009,\"shop_domain\":\"factuarea-dev-store.myshopify.com\",\"topic\":\"shop/redact\"}",
+      "signature": "515eb232e27360b51b4bfac62683622bce2e311d777743ab7b7e866d8f8f61f3",
+      "outcome": "unreadable"
+    }
+  ],
+  "reserializationCases": [
+    {
+      "name": "spacing",
+      "why": "Signed over the bytes as written, spaces included. Re-serialising collapses them, so the digest over the re-serialised form does not match.",
+      "body": "{\"b\": 1, \"a\": 2}",
+      "signature": "79rucCS49LCMZJMnCRovw6pzCAeHCtr2Ii7t9Rx8LhY=",
+      "outcome": "valid",
+      "reserialized": "{\"b\":1,\"a\":2}"
+    },
+    {
+      "name": "key-order",
+      "why": "Integer-like keys are reordered by the serialiser regardless of the order they arrived in, so re-serialising changes the bytes even with the spacing untouched.",
+      "body": "{\"2\": \"second\", \"10\": \"tenth\", \"1\": \"first\"}",
+      "signature": "Rp1mDqCNe5wUrW/efHsaNdudyUWGHDAG8s1sbE2Elo4=",
+      "outcome": "valid",
+      "reserialized": "{\"1\":\"first\",\"2\":\"second\",\"10\":\"tenth\"}"
+    }
+  ]
+}

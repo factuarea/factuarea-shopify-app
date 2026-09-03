@@ -1,0 +1,128 @@
+name: Release
+
+# Release pipeline: a `v*` tag publishes the container image.
+#
+# This package is `"private": true` and is published to no package registry
+# (`package.json`). What it ships is an IMAGE, because that is the artefact a
+# deployment consumes — the app has to run on a live public HTTPS address for the
+# App Store review to have anything to look at, and the monorepo's deployment
+# script knows nothing about a sibling repository (`docs/LIMITATIONS.md`,
+# section 2).
+#
+# Flow:
+#   1. Bump `version` in package.json on a branch and merge it.
+#   2. Push the tag `v<version>`.
+#   3. This workflow refuses to go on unless the tag and the manifest agree, runs
+#      the whole of `npm run verify`, and only then builds and pushes the image.
+#
+# What this workflow does NOT do, and must not: provision the domain, the
+# certificate or the runtime, register the application in the Partner Dashboard,
+# or submit either of the two reviews. Those are maintainer actions with a runbook
+# (`docs/SUBMISSION.md`, section 1) and none of them is verifiable by whoever
+# would carry it out.
+
+on:
+  push:
+    tags: ['v*']
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read # nothing here writes to the repository
+  packages: write # push the image to the container registry
+
+jobs:
+  release:
+    name: Release
+    runs-on: ubuntu-latest
+    steps:
+      # Every third-party action below is pinned by commit fingerprint with its
+      # version in a comment — the measured precedent of the sibling package
+      # repositories, and doubly worth it here: this job holds a registry
+      # credential, so an action that could be repointed at will is an action that
+      # could be repointed at that credential.
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: package.json
+          cache: npm
+
+      # BEFORE ANY WORK AT ALL. This is the earliest step that can run the check,
+      # since reading the manifest needs the Node that setup-node has just
+      # installed. A tag saying one version and a manifest saying another produces
+      # an image nobody can locate afterwards and a repository whose history says
+      # something the artefact does not.
+      - name: Check the tag against the manifest
+        id: version
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          manifest="$(node -p "require('./package.json').version")"
+          if [ "$tag" != "$manifest" ]; then
+            echo "::error::Tag ${GITHUB_REF_NAME} carries version '${tag}' but package.json declares '${manifest}'. Fix one of the two and push the tag again; nothing was built and nothing was published."
+            exit 1
+          fi
+          echo "Tag and manifest agree on ${manifest}."
+          echo "version=${manifest}" >> "$GITHUB_OUTPUT"
+
+      - run: npm ci
+
+      # The SAME single command CI runs, and for the same reason: `verify` is the
+      # one definition of what verified means. A release that ran a shorter list
+      # than a pull request would be a release nobody checked.
+      - run: npm run verify
+
+      # The registry rejects an uppercase path, and `github.repository` carries
+      # whatever case the owner and repository were created with. Lowered here, in
+      # a step, rather than assumed.
+      - name: Compute the image reference
+        id: image
+        run: |
+          repository="$(printf '%s' "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
+          echo "repository=ghcr.io/${repository}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@e468171a9de216ec08956ac3ada2f0791b6bd435 # v3.11.1
+
+      - name: Log in to the container registry
+        uses: docker/login-action@74a5d142397b4f367a81961eba4e8cd7edddf772 # v3.4.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          # The token this workflow run was issued, scoped by the `packages: write`
+          # permission above and expiring with the run. No long-lived registry
+          # secret exists in this repository, and none should be added.
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Two tags on ONE image, and the contract of immutability is the digest
+      # rather than either name:
+      #
+      #   - `:<tag>`         — the human alias, e.g. `v0.1.0`. It is what a
+      #                        deployment is written against and what the runbook
+      #                        names.
+      #   - `:sha-<commit>`  — the alias that can never be re-pointed at other
+      #                        content, so an incident can be traced from a running
+      #                        container back to the exact commit that produced it.
+      #
+      # No `latest`. A tag that silently moves is how a deployment ends up running
+      # something nobody chose, and this app is one a merchant's invoicing depends
+      # on being predictable.
+      - name: Build and push the image
+        uses: docker/build-push-action@f9f3042f7e2789586610d6e8b85c8f03e5195baf # v7.2.0
+        with:
+          context: .
+          push: true
+          tags: |
+            ${{ steps.image.outputs.repository }}:${{ github.ref_name }}
+            ${{ steps.image.outputs.repository }}:sha-${{ github.sha }}
+          provenance: true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: What is left to do by hand
+        run: |
+          echo "Image published: ${{ steps.image.outputs.repository }}:${{ github.ref_name }}"
+          echo "Deploying it, and the domain and certificate it is served from, are maintainer actions."
+          echo "See docs/SUBMISSION.md section 1 and docs/LIMITATIONS.md section 2."
