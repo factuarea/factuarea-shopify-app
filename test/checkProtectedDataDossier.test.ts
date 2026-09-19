@@ -7,6 +7,7 @@ import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import {
+	MINIMIZATION_SECTION,
 	REQUIRED_SECTIONS,
 	checkDossier,
 	formatFinding,
@@ -31,6 +32,13 @@ import {
  * base the real document never uses, and would have passed a gate that rejected
  * every correct link in `docs/PROTECTED-CUSTOMER-DATA.md`. That is exactly the
  * defect this layout caught, so it stays.
+ *
+ * The third rule the gate carries — every requested permission is NAMED in the
+ * minimization section — is exercised against a permission set of this suite's
+ * own, written below and handed to the gate, never against `REQUESTED_SCOPES`.
+ * A self-check that read the real set would go red the day the real set grows,
+ * before anybody had a chance to update the real dossier, and would say nothing
+ * about whether the RULE works.
  */
 
 type Finding = ReturnType<typeof checkDossier>[number];
@@ -85,7 +93,16 @@ for (const anchor of ANCHORS) {
 		continue;
 	}
 	mkdirSync(path.dirname(target), { recursive: true });
-	writeFileSync(target, 'fixture anchor\n', 'utf8');
+	// The `package.json` anchor gets real JSON rather than a marker line. Node
+	// reads the nearest package.json to resolve ANY module under a directory, so
+	// a workspace whose package.json is prose makes every import from it fail
+	// with "Invalid package config" — including the fixture permission set the
+	// command-line cases below hand to the gate.
+	writeFileSync(
+		target,
+		path.basename(target) === 'package.json' ? '{ "name": "fixture-repository", "private": true }\n' : 'fixture anchor\n',
+		'utf8',
+	);
 }
 
 test('the fixture repository holds every anchor the reference dossier links to', () => {
@@ -93,6 +110,33 @@ test('the fixture repository holds every anchor the reference dossier links to',
 		assert.ok(existsSync(path.resolve(WORKSPACE_DOCS, anchor)), `the fixture anchor ${anchor} was not created`);
 	}
 });
+
+/**
+ * The permission set these fixtures declare — this suite's own, not the app's.
+ *
+ * One read permission and two write ones, which is the shape of the real set
+ * without being the real set. `write_products` is here because the boundary case
+ * below needs a name that a LONGER identifier could be mistaken for.
+ */
+const FIXTURE_SCOPES = ['read_orders', 'write_products', 'write_orders'] as const;
+
+/**
+ * A stand-in for the compiled constants, so the command line can be exercised
+ * against a known set instead of against whatever the build happens to hold.
+ *
+ * The gate takes the module path as its third argument for exactly this reason,
+ * the way its sibling gates take the paths of the files they read.
+ */
+const FIXTURE_CONSTANTS = path.join(WORKSPACE, 'fixture-constants.mjs');
+writeFileSync(
+	FIXTURE_CONSTANTS,
+	`export const REQUESTED_SCOPES = ${JSON.stringify([...FIXTURE_SCOPES])};\n`,
+	'utf8',
+);
+
+/** A constants module that exports an empty set: nothing to check is not "clean". */
+const EMPTY_CONSTANTS = path.join(WORKSPACE, 'empty-constants.mjs');
+writeFileSync(EMPTY_CONSTANTS, 'export const REQUESTED_SCOPES = [];\n', 'utf8');
 
 /**
  * The seven headings, written out BY HAND.
@@ -125,10 +169,19 @@ interface DossierOverrides {
 	readonly withBody?: string;
 	/** Extra Markdown appended after the seven sections. */
 	readonly append?: string;
+	/**
+	 * Permissions the minimization section names. Defaults to the whole fixture
+	 * set, so every case that is not about permissions keeps passing unchanged.
+	 */
+	readonly namedScopes?: readonly string[];
 }
 
 /**
  * Builds a complete dossier, one anchored section per required heading.
+ *
+ * The minimization section additionally names every permission of
+ * `namedScopes`, because that is what the real document has to do and therefore
+ * what a reference dossier has to do to count as complete.
  */
 function dossierText(overrides: DossierOverrides = {}): string {
 	const lines = ['# Protected Customer Data — Level 2 dossier', ''];
@@ -140,13 +193,20 @@ function dossierText(overrides: DossierOverrides = {}): string {
 		lines.push(`## ${heading}`, '');
 		if (overrides.replaceBodyOf === heading) {
 			lines.push(overrides.withBody ?? '', '');
-			continue;
+		} else {
+			const anchor = ANCHORS[index % ANCHORS.length] ?? 'package.json';
+			lines.push(
+				`The answer for this point, backed by [\`${anchor}\`](${anchor}) rather than by an assertion.`,
+				'',
+			);
 		}
-		const anchor = ANCHORS[index % ANCHORS.length] ?? 'package.json';
-		lines.push(
-			`The answer for this point, backed by [\`${anchor}\`](${anchor}) rather than by an assertion.`,
-			'',
-		);
+		if (heading === MINIMIZATION_SECTION) {
+			// Appended rather than woven into the body above, so that a case which
+			// replaces this section's body to test the LINK rule still names its
+			// permissions and stays a case about links.
+			const named = overrides.namedScopes ?? FIXTURE_SCOPES;
+			lines.push(`Permissions requested: ${named.map((scope) => `\`${scope}\``).join(', ')}.`, '');
+		}
 	}
 
 	if (overrides.append !== undefined) {
@@ -173,8 +233,14 @@ function at(findings: readonly Finding[], index: number): Finding {
 	return finding;
 }
 
-function runGate(dossierPath: string): { status: number | null; stdout: string; stderr: string } {
-	const result = spawnSync(process.execPath, [GATE, dossierPath, WORKSPACE], { cwd: ROOT, encoding: 'utf8' });
+function runGate(
+	dossierPath: string,
+	constantsPath: string = FIXTURE_CONSTANTS,
+): { status: number | null; stdout: string; stderr: string } {
+	const result = spawnSync(process.execPath, [GATE, dossierPath, WORKSPACE, constantsPath], {
+		cwd: ROOT,
+		encoding: 'utf8',
+	});
 	assert.equal(result.error, undefined, 'the gate could not be spawned');
 	return { status: result.status, stdout: result.stdout, stderr: result.stderr };
 }
@@ -184,7 +250,7 @@ function runGate(dossierPath: string): { status: number | null; stdout: string; 
 /* -------------------------------------------------------------------------- */
 
 test('a complete dossier produces no findings', () => {
-	assert.deepEqual(checkDossier(writeDossier(dossierText()), WORKSPACE), []);
+	assert.deepEqual(checkDossier(writeDossier(dossierText()), WORKSPACE, FIXTURE_SCOPES), []);
 });
 
 test('the command line exits 0 on a complete dossier and says how many sections it read', () => {
@@ -211,6 +277,7 @@ test('a section may answer in several parts under ### subheadings', () => {
 			}),
 		),
 		WORKSPACE,
+		FIXTURE_SCOPES,
 	);
 
 	assert.deepEqual(findings, []);
@@ -221,7 +288,11 @@ test('a section may answer in several parts under ### subheadings', () => {
 /* -------------------------------------------------------------------------- */
 
 test('a dossier missing one section fails naming that section', () => {
-	const findings = checkDossier(writeDossier(dossierText({ omit: '5. Test and production environment separation' })), WORKSPACE);
+	const findings = checkDossier(
+		writeDossier(dossierText({ omit: '5. Test and production environment separation' })),
+		WORKSPACE,
+		FIXTURE_SCOPES,
+	);
 
 	assert.equal(findings.length, 1);
 	const finding = at(findings, 0);
@@ -245,7 +316,7 @@ test('each of the seven, removed on its own, is reported by name', () => {
 	// last heading cannot pass. That failure is realistic: a loop written over
 	// the wrong index reports section 1 forever.
 	for (const heading of REQUIRED_SECTIONS) {
-		const findings = checkDossier(writeDossier(dossierText({ omit: heading })), WORKSPACE);
+		const findings = checkDossier(writeDossier(dossierText({ omit: heading })), WORKSPACE, FIXTURE_SCOPES);
 		assert.equal(findings.length, 1, `removing "${heading}" produced ${findings.length} findings`);
 		const finding = at(findings, 0);
 		assert.equal(finding.kind, 'missing-section');
@@ -266,6 +337,7 @@ test('a section that only asserts is reported, naming the section', () => {
 			}),
 		),
 		WORKSPACE,
+		FIXTURE_SCOPES,
 	);
 
 	assert.equal(findings.length, 1);
@@ -286,6 +358,7 @@ test('an external link does not count as a guarantee of this repository', () => 
 			}),
 		),
 		WORKSPACE,
+		FIXTURE_SCOPES,
 	);
 
 	assert.equal(findings.length, 1);
@@ -307,6 +380,7 @@ test('a link inside a fenced block anchors nothing, and neither does a heading i
 	const findings = checkDossier(
 		writeDossier(dossierText({ omit: '2. Data retention', append: fenced })),
 		WORKSPACE,
+		FIXTURE_SCOPES,
 	);
 
 	assert.equal(findings.length, 1);
@@ -327,6 +401,7 @@ test('a link to a file that does not exist is reported, naming section and targe
 			}),
 		),
 		WORKSPACE,
+		FIXTURE_SCOPES,
 	);
 
 	assert.equal(findings.length, 2, 'a broken link is both a broken link and an unanchored section');
@@ -353,6 +428,7 @@ test('a root-relative link written from docs/ is reported as broken, not silentl
 			}),
 		),
 		WORKSPACE,
+		FIXTURE_SCOPES,
 	);
 
 	assert.equal(findings.length, 2, 'the dead reference is a finding and the section is left unanchored');
@@ -376,6 +452,7 @@ test('a link written relative to the document, the way the real dossier writes t
 			}),
 		),
 		WORKSPACE,
+		FIXTURE_SCOPES,
 	);
 
 	assert.deepEqual(findings, []);
@@ -391,6 +468,7 @@ test('a broken link next to a working one still fails, because the dead referenc
 			}),
 		),
 		WORKSPACE,
+		FIXTURE_SCOPES,
 	);
 
 	assert.equal(findings.length, 1);
@@ -409,6 +487,7 @@ test('a link escaping the repository root is not a repository anchor', () => {
 			}),
 		),
 		WORKSPACE,
+		FIXTURE_SCOPES,
 	);
 
 	assert.equal(findings.length, 1);
@@ -424,9 +503,119 @@ test('a fragment on the target is stripped before the file is resolved', () => {
 			}),
 		),
 		WORKSPACE,
+		FIXTURE_SCOPES,
 	);
 
 	assert.deepEqual(findings, []);
+});
+
+/* -------------------------------------------------------------------------- */
+/* A permission the app requests and the dossier does not name                  */
+/* -------------------------------------------------------------------------- */
+
+test('the permission rule is checked against the minimization section, spelled out here too', () => {
+	// Hand-written for the same reason as EXPECTED_HEADINGS above: if the gate
+	// ever pointed the permission rule at another section, that decision has to
+	// break something visible.
+	assert.equal(MINIMIZATION_SECTION, '1. Data minimization');
+	assert.ok(REQUIRED_SECTIONS.includes(MINIMIZATION_SECTION), 'the minimization section is one of the seven');
+});
+
+test('a dossier that names every requested permission produces no findings', () => {
+	assert.deepEqual(checkDossier(writeDossier(dossierText()), WORKSPACE, FIXTURE_SCOPES), []);
+});
+
+test('a dossier missing one requested permission fails naming that permission', () => {
+	const findings = checkDossier(
+		writeDossier(dossierText({ namedScopes: ['read_orders', 'write_products'] })),
+		WORKSPACE,
+		FIXTURE_SCOPES,
+	);
+
+	assert.equal(findings.length, 1);
+	const finding = at(findings, 0);
+	assert.equal(finding.kind, 'unnamed-scope');
+	assert.equal(finding.kind === 'unnamed-scope' ? finding.scope : '', 'write_orders');
+	assert.match(
+		formatFinding(finding, 'docs/PROTECTED-CUSTOMER-DATA.md'),
+		/section "## 1\. Data minimization" does not name the requested permission `write_orders`/,
+	);
+});
+
+test('each requested permission, dropped on its own, is reported by name', () => {
+	// One at a time, so a gate that only ever noticed the first or the last
+	// permission of the set cannot pass.
+	for (const scope of FIXTURE_SCOPES) {
+		const named = FIXTURE_SCOPES.filter((candidate) => candidate !== scope);
+		const findings = checkDossier(writeDossier(dossierText({ namedScopes: named })), WORKSPACE, FIXTURE_SCOPES);
+
+		assert.equal(findings.length, 1, `dropping "${scope}" produced ${findings.length} findings`);
+		const finding = at(findings, 0);
+		assert.equal(finding.kind, 'unnamed-scope');
+		assert.equal(finding.kind === 'unnamed-scope' ? finding.scope : '', scope);
+	}
+});
+
+test('a permission that appears only inside a longer identifier is not named', () => {
+	// `write_products_extra` contains the requested name and is a different
+	// permission. A substring search would read the dossier as covering one it
+	// never mentions, which is the quiet way this rule would stop working.
+	const findings = checkDossier(
+		writeDossier(dossierText({ namedScopes: ['read_orders', 'write_products_extra', 'write_orders'] })),
+		WORKSPACE,
+		FIXTURE_SCOPES,
+	);
+
+	assert.equal(findings.length, 1);
+	const finding = at(findings, 0);
+	assert.equal(finding.kind, 'unnamed-scope');
+	assert.equal(finding.kind === 'unnamed-scope' ? finding.scope : '', 'write_products');
+});
+
+test('a missing minimization section is reported once, not once per permission', () => {
+	// The section is gone, so the answer is "write the section", not a list of
+	// seven permissions it does not name. Piling both on would bury the finding
+	// that can actually be acted on.
+	const findings = checkDossier(writeDossier(dossierText({ omit: MINIMIZATION_SECTION })), WORKSPACE, FIXTURE_SCOPES);
+
+	assert.equal(findings.length, 1);
+	assert.equal(at(findings, 0).kind, 'missing-section');
+});
+
+test('the command line exits 1 on a dossier that omits a permission and names it', () => {
+	const { status, stdout } = runGate(writeDossier(dossierText({ namedScopes: ['read_orders', 'write_orders'] })));
+
+	assert.equal(status, 1, `a dossier omitting a permission exited ${String(status)}`);
+	assert.match(stdout, /does not name the requested permission `write_products`/);
+	assert.match(stdout, /1 finding\(s\)/);
+});
+
+test('the command line says how many permissions it checked when the dossier holds up', () => {
+	const { status, stdout, stderr } = runGate(writeDossier(dossierText()));
+
+	assert.equal(status, 0, `the gate exited ${String(status)} on a complete dossier: ${stdout}${stderr}`);
+	assert.match(stdout, /7 sections checked/);
+	assert.match(stdout, /3 requested permission/);
+});
+
+test('the gate exits 2, not 0, when it cannot read the permission set it has to check', () => {
+	const { status, stdout, stderr } = runGate(
+		writeDossier(dossierText()),
+		path.join(WORKSPACE, 'there-is-no-such-constants.mjs'),
+	);
+
+	assert.equal(status, 2, `an unreadable permission set exited ${String(status)}: ${stdout}${stderr}`);
+	assert.match(stderr, /cannot load the declared permission set/);
+});
+
+test('an empty permission set stops the gate instead of passing it', () => {
+	// A set with nothing in it means the gate would check nothing and print a
+	// clean run: "I could not see the permissions" must never read as "the
+	// dossier names them all".
+	const { status, stderr } = runGate(writeDossier(dossierText()), EMPTY_CONSTANTS);
+
+	assert.equal(status, 2, `an empty permission set exited ${String(status)}`);
+	assert.match(stderr, /empty/);
 });
 
 /* -------------------------------------------------------------------------- */
@@ -434,7 +623,7 @@ test('a fragment on the target is stripped before the file is resolved', () => {
 /* -------------------------------------------------------------------------- */
 
 test('a dossier that does not exist is a finding and not an empty result', () => {
-	const findings = checkDossier(path.join(WORKSPACE_DOCS, 'there-is-no-such-dossier.md'), WORKSPACE);
+	const findings = checkDossier(path.join(WORKSPACE_DOCS, 'there-is-no-such-dossier.md'), WORKSPACE, FIXTURE_SCOPES);
 
 	assert.equal(findings.length, 1);
 	assert.equal(at(findings, 0).kind, 'unreadable');
@@ -450,7 +639,7 @@ test('the command line exits 1 on a missing dossier and says it never reports cl
 
 test('a repository root that is not a directory stops the gate instead of passing it', () => {
 	assert.throws(
-		() => checkDossier(writeDossier(dossierText()), path.join(WORKSPACE, 'there-is-no-such-root')),
+		() => checkDossier(writeDossier(dossierText()), path.join(WORKSPACE, 'there-is-no-such-root'), FIXTURE_SCOPES),
 		/is not a directory/,
 	);
 });

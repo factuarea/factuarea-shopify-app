@@ -2,7 +2,12 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import type { AppConfig } from '../src/config/env.js';
-import { REQUESTED_SCOPES, ROUTES } from '../src/contract/constants.js';
+import {
+	REQUESTED_SCOPES,
+	ROUTES,
+	SCOPE_JUSTIFICATIONS,
+	type ScopeJustification,
+} from '../src/contract/constants.js';
 import { ShopDomainRejected } from '../src/contract/errors.js';
 import { buildAuthorizeUrl } from '../src/oauth/authorizeUrl.js';
 
@@ -20,7 +25,10 @@ function testConfig(overrides: Partial<AppConfig> = {}): AppConfig {
 		port: 8080,
 		shopifyClientId: 'client-id-for-tests',
 		shopifyClientSecret: 'client-secret-for-tests',
-		requestedScopes: ['read_orders', 'read_customers'],
+		// Derived, never written out: `loadConfig()` validates `SHOPIFY_SCOPES`
+		// against the frozen set and returns that same set, so a literal here would
+		// be an environment this app refuses to start with.
+		requestedScopes: [...REQUESTED_SCOPES],
 		adminApiVersion: '2026-01',
 		sessionEncryptionKey: 'a'.repeat(64),
 		sessionStoreDir: '/var/lib/factuarea-shopify-app/sessions',
@@ -55,12 +63,16 @@ test('the address carries the application identifier from the configuration', ()
 	);
 });
 
-test('the address carries the frozen permission list, comma separated', () => {
-	// Written out by hand rather than imported from the module under test. The
-	// duplication is the point: widening REQUESTED_SCOPES turns this red and
-	// forces the decision to be taken twice, once here and once against the
-	// backend adapter that has to request the same set.
-	assert.equal(authorizeUrl().searchParams.get('scope'), 'read_orders,read_customers');
+test('the address carries the declared permission list, comma separated', () => {
+	// Derived from the frozen set rather than written out. It used to be a literal
+	// and the duplication was the point — a widening had to be decided twice — but
+	// that second decision now lives where it does more work: `test/contract.test.ts`
+	// pins the seven names, the manifest gate compares them against
+	// `shopify.app.toml`, and the backend's own test asserts that its adapter
+	// requests the same set by name and in the same order. What is left for this
+	// file is the half only it can see: that the declared list reaches the merchant
+	// whole, and comma separated.
+	assert.equal(authorizeUrl().searchParams.get('scope'), REQUESTED_SCOPES.join(','));
 });
 
 test('the permission list in the address is exactly the frozen one, in the frozen order', () => {
@@ -70,10 +82,86 @@ test('the permission list in the address is exactly the frozen one, in the froze
 	assert.deepEqual(scope.split(','), [...REQUESTED_SCOPES]);
 });
 
-test('no write permission of any kind is requested', () => {
-	const scope = authorizeUrl().searchParams.get('scope') ?? '';
+test('the address carries the seven declared permissions and no others', () => {
+	const scope = authorizeUrl().searchParams.get('scope');
 
-	assert.ok(!scope.includes('write_'), `the authorisation must request no write permission: ${scope}`);
+	assert.ok(scope !== null);
+
+	const travelling = scope.split(',');
+
+	// Seven, and the shape of the seven: two to READ, which is what an invoice is
+	// made of, and five to WRITE, which is what the outbound lane publishes back
+	// into the store. The count is asserted on purpose instead of being derived
+	// away, because every permission added to this address costs a re-consent of
+	// EVERY installed store: an eighth one has to arrive as a deliberate edit to
+	// this number, not as a quiet diff in a constant. Their order is the
+	// neighbouring test's question; this one is about how many and of which kind.
+	assert.equal(travelling.length, 7, `the authorisation must request seven permissions: ${scope}`);
+	assert.equal(travelling.filter((permission) => permission.startsWith('read_')).length, 2, scope);
+	assert.equal(travelling.filter((permission) => permission.startsWith('write_')).length, 5, scope);
+
+	// And none of them twice, which the count alone would not catch: a duplicate
+	// would hide a missing permission behind a list of the right length.
+	assert.equal(new Set(travelling).size, travelling.length, scope);
+});
+
+test('the permissions are separated by commas in the query string, never by spaces', () => {
+	// Read as raw text, because the parsed value cannot show this. Shopify takes
+	// the list comma separated; the OAuth2 convention most libraries assume is a
+	// space, and a space-separated list arrives there as one unknown permission
+	// name. `URLSearchParams` writes the comma as `%2C`, which decodes back to a
+	// comma — a `+` or a `%20` between two names would be the space, and it would
+	// fail on the first screen a merchant ever sees of this app.
+	const raw = buildAuthorizeUrl(SHOP, STATE, testConfig());
+	const rawScope = raw
+		.slice(raw.indexOf('?') + 1)
+		.split('&')
+		.find((parameter) => parameter.startsWith('scope='))
+		?.slice('scope='.length);
+
+	assert.ok(rawScope !== undefined, raw);
+	assert.ok(!rawScope.includes('+'), `a space separated permission list reaches Shopify as one name: ${raw}`);
+	assert.ok(!rawScope.includes('%20'), `a space separated permission list reaches Shopify as one name: ${raw}`);
+	assert.equal(rawScope.split('%2C').length, REQUESTED_SCOPES.length, raw);
+});
+
+test('every write permission in the address has an entry in SCOPE_JUSTIFICATIONS', () => {
+	// The guardian this replaces asserted that NO permission in the address began
+	// with `write_`. It was a real defence, and the outbound lane makes it
+	// impossible to keep: the app asks for five write permissions because five
+	// named mutations require them. Deleting it would leave this file with no
+	// defence at all against the next widening, so it changes question instead of
+	// disappearing — not "never ask for write", but NEVER ASK FOR ANYTHING NOBODY
+	// WROTE A REASON FOR. That is also the answer the App Store review wants when
+	// it sees an app requesting write permissions it does not itself exercise.
+	//
+	// Asked of EVERY permission that travels and not only of the write ones, so it
+	// cannot pass by having nothing to check: a set that went back to read-only
+	// would leave a `write_`-only loop vacuously green.
+	const scope = authorizeUrl().searchParams.get('scope') ?? '';
+	const travelling = scope.split(',');
+	const justified = new Map<string, ScopeJustification>(Object.entries(SCOPE_JUSTIFICATIONS));
+
+	for (const permission of travelling) {
+		const justification = justified.get(permission);
+
+		assert.ok(
+			justification !== undefined,
+			`${permission} travels in the authorisation address with no entry in SCOPE_JUSTIFICATIONS: ` +
+				'neither the merchant on the consent screen nor the reviewer can be told what it is for',
+		);
+		assert.ok(justification.reason.length > 0, `${permission} is requested with an empty reason`);
+		assert.ok(
+			justification.exercisedBy.length > 0,
+			`${permission} does not name the deployment that exercises it, which is the question a write ` +
+				'permission gets asked',
+		);
+	}
+
+	// The other direction, because it fails for a different reason: a justification
+	// for a permission that no longer travels is a document describing an app that
+	// no longer exists.
+	assert.deepEqual([...travelling].sort(), [...justified.keys()].sort());
 });
 
 test('the return address is this app own callback path on its configured base', () => {

@@ -43,6 +43,33 @@ const CONFIG = { shopifyClientId: CLIENT_ID, shopifyClientSecret: CLIENT_SECRET 
 /** The permissions Shopify grants back on the happy path, as it spells them. */
 const GRANTED_SCOPES = REQUESTED_SCOPES.join(',');
 
+/**
+ * Every grant below is DERIVED from the declared set rather than spelled out.
+ *
+ * The literals that used to be here — `read_orders,read_customers` and its
+ * halves — were written when the declared set was those two names, and the
+ * extension to seven turned each of them into a test that asserted something
+ * about a set the app no longer requests. Deriving them means the next extension
+ * moves these tests with it instead of breaking them one copy at a time, and it
+ * keeps what each one demonstrates about the exchange unchanged.
+ */
+const DECLARED_WRITE_SCOPES = REQUESTED_SCOPES.filter((scope) => scope.startsWith('write_'));
+
+const DECLARED_READ_SCOPES = REQUESTED_SCOPES.filter((scope) => scope.startsWith('read_'));
+
+/**
+ * The grant a store holds after granting the reads and none of the writes.
+ *
+ * Not an invented shape: it is what every store installed before the extension
+ * holds, and what a re-consent abandoned halfway would leave behind.
+ */
+const READ_ONLY_GRANT = DECLARED_READ_SCOPES.join(',');
+
+/** The declared set with the named permissions taken out, spelled the way Shopify spells it. */
+function grantWithout(...absent: readonly string[]): string {
+	return REQUESTED_SCOPES.filter((scope) => !absent.includes(scope)).join(',');
+}
+
 /** A recorded call, so the request can be asserted on after the fact. */
 interface RecordedCall {
 	url: string;
@@ -219,15 +246,33 @@ test('a success whose body is not JSON, or not an object, is refused', async () 
 
 test('a grant that covers less than was requested is refused, and the token is discarded', async () => {
 	const calls: RecordedCall[] = [];
-	const error = await rejectionOf(() => exchangeOver(grantingTransport(calls, 'read_orders'))(SHOP, CODE));
+	const absent = 'write_inventory';
+	const error = await rejectionOf(() => exchangeOver(grantingTransport(calls, grantWithout(absent)))(SHOP, CODE));
 
 	assert.ok(error instanceof TokenExchangeRejected);
 	assert.equal(error.status, 200);
 
-	// The message names the permissions, which are public and are what the
-	// operator has to reconcile between shopify.app.toml and constants.ts.
-	assert.ok(error.message.includes('read_orders'));
-	assert.ok(error.message.includes('read_customers'));
+	// The message names WHAT IS MISSING, which is public and is what the operator
+	// has to go and obtain.
+	assert.ok(error.message.includes(absent));
+});
+
+test('the refusal names what is absent and does not echo the grant back', async () => {
+	const calls: RecordedCall[] = [];
+	const absent = 'write_orders';
+	const error = await rejectionOf(() => exchangeOver(grantingTransport(calls, grantWithout(absent)))(SHOP, CODE));
+
+	assert.ok(error instanceof TokenExchangeRejected);
+
+	// Six of the seven were granted, and none of the six is named: a refusal that
+	// repeated the whole grant, or restated the whole requested set, would bury
+	// the one name the operator acts on in a wall of identifiers. With two
+	// permissions on each side that was legible; with seven it is not.
+	for (const granted of REQUESTED_SCOPES.filter((scope) => scope !== absent)) {
+		assert.ok(!error.message.includes(granted), `the refusal echoed the granted permission ${granted}`);
+	}
+
+	assert.ok(error.message.includes(absent));
 });
 
 test('a grant that covers MORE than was requested is accepted', async () => {
@@ -242,9 +287,48 @@ test('a grant that covers MORE than was requested is accepted', async () => {
 
 test('the granted permissions are read as a set, so spacing and order do not matter', async () => {
 	const calls: RecordedCall[] = [];
-	const scope = ' read_customers , read_orders ,';
+	// The declared set, reversed, padded and with a trailing comma: all three are
+	// shapes Shopify's answer legitimately arrives in.
+	const scope = ` ${[...REQUESTED_SCOPES].reverse().join(' , ')} ,`;
 
 	assert.equal(await exchangeOver(grantingTransport(calls, scope))(SHOP, CODE), TOKEN);
+});
+
+test('a grant carrying every declared permission — the reads and the five writes — is accepted', async () => {
+	const calls: RecordedCall[] = [];
+
+	// Not a restatement of OUTCOME 1, which drives the same happy path to assert
+	// that a token comes back. This one is about the SET: the declared set is no
+	// longer two read permissions, and a grant that carries all of it, writes
+	// included, has to pass containment untouched. It is the shape of every
+	// install performed after the extension, and the reason no new install can
+	// end up holding a short grant.
+	assert.ok(DECLARED_WRITE_SCOPES.length > 0);
+	assert.ok(DECLARED_READ_SCOPES.length > 0);
+	assert.equal(DECLARED_WRITE_SCOPES.length + DECLARED_READ_SCOPES.length, REQUESTED_SCOPES.length);
+
+	assert.equal(await exchangeOver(grantingTransport(calls, GRANTED_SCOPES))(SHOP, CODE), TOKEN);
+});
+
+test('a grant with both reads and no write at all is refused: the shape of a half-finished re-consent', async () => {
+	const calls: RecordedCall[] = [];
+	const error = await rejectionOf(() => exchangeOver(grantingTransport(calls, READ_ONLY_GRANT))(SHOP, CODE));
+
+	// This is the grant of every store installed before the extension, and of any
+	// merchant who opened the permission screen and did not finish. It is a LIVE
+	// credential — the reads work — which is exactly why it has to be refused
+	// here instead of accepted and discovered one screen at a time.
+	assert.ok(error instanceof TokenExchangeRejected);
+	assert.equal(error.status, 200);
+
+	// Every write permission named as absent, in declared order, so that two
+	// stores in the same state produce the same sentence.
+	assert.ok(error.message.includes(DECLARED_WRITE_SCOPES.join(', ')));
+
+	// And neither read named, because the store does hold them.
+	for (const granted of DECLARED_READ_SCOPES) {
+		assert.ok(!error.message.includes(granted), `the refusal echoed the granted permission ${granted}`);
+	}
 });
 
 test('a grant that does not say which permissions it covers is refused', async () => {
@@ -351,7 +435,7 @@ test('NEITHER THE CODE NOR THE TOKEN REACHES ANY MESSAGE OR ANY LOG, on any path
 			() => exchangeOver(transportAnswering(200, JSON.stringify({ scope: '' }), []))(SHOP, CODE),
 			() =>
 				exchangeOver(
-					transportAnswering(200, JSON.stringify({ access_token: TOKEN, scope: 'read_orders' }), []),
+					transportAnswering(200, JSON.stringify({ access_token: TOKEN, scope: READ_ONLY_GRANT }), []),
 				)(SHOP, CODE),
 			() => exchangeOver(() => Promise.reject(new Error('connection reset')))(SHOP, CODE),
 			() =>

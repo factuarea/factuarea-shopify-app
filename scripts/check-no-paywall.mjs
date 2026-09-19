@@ -26,6 +26,19 @@
  *    for a billing or pricing table, for a key that would declare a price, and for
  *    an access scope about charging or subscriptions.
  *
+ * ### The surface this gate watches most closely, and why it is the newest one
+ *
+ * The embedded screen grew a PERMISSION BLOCK when this app started asking for
+ * write permissions: a list of what the store has not granted and, beside each
+ * entry, what stops happening while it is missing. Every line of that block
+ * already says "something you want is not happening", and the shortest way to
+ * finish that sentence is "and here is what it costs". It must never be finished
+ * that way — a missing permission is a missing CONSENT, the merchant grants it by
+ * authorising the store again, and that is free. `test/fixtures/paywall/` carries
+ * the two halves of that block, the one that sells it and the one that asks for
+ * consent, so the claim that this gate reaches the block is exercised rather than
+ * asserted.
+ *
  * ### What "the manifest declares free pricing" means here, precisely
  *
  * The Shopify manifest format has NO price field: the App Store price is set in
@@ -160,6 +173,20 @@ const WORD_END = '(?![A-Za-z0-9])';
  * Each entry is the middle of a regular expression; the two boundaries above are
  * wrapped around it and the whole is matched case-insensitively.
  *
+ * MANAGED PRICING, added on 2026-09-19 with the permission block. The Billing API
+ * group below enumerates MUTATIONS, and it was written when calling one was the
+ * only way an app could charge inside Shopify. It is not any more: an app on
+ * Managed Pricing charges without a single one of those names in its code, by
+ * sending the merchant to the page Shopify serves for it. The two entries that
+ * close that gap are spelled with the word that FOLLOWS — `managed pricing`,
+ * `pricing plans` — because the word on its own belongs to this repository:
+ * `write_merchant_managed_fulfillment_orders` is a permission this app asks for
+ * and carries `managed`, and the permission block says that a catalogue "and its
+ * prices" is not being published. A sweep for the bare word would report the set
+ * of permissions as a paywall, which is the false red the note above says gets a
+ * gate switched off. `charges` is absent for the same measured reason: the screen
+ * promises that "this app never charges you".
+ *
  * @type {Readonly<Record<string, readonly string[]>>}
  */
 const PAYWALL_PATTERNS = Object.freeze({
@@ -177,6 +204,10 @@ const PAYWALL_PATTERNS = Object.freeze({
 			'usage[_-]?charge',
 			'application[_-]?credit',
 		],
+	'names Shopify Managed Pricing, which is the SECOND way an app charges a merchant inside Shopify and the one that leaves no Billing API call in the code to find': [
+		'managed[_-]?pricing',
+		'pricing[_-]?plans?',
+	],
 	'names a licence key or a licence check, which is the credential a paywall consults before it unlocks anything': [
 		'licen[cs]e[_-]?key',
 		'licen[cs]e[_-]?status',
@@ -238,7 +269,10 @@ const PAYWALL_PATTERNS = Object.freeze({
  *
  * EMPTY TODAY, and that is a measured state rather than an empty stub: the
  * vocabulary was run against every file under `src/` on 2026-09-03 and matched
- * nothing, which is exactly what the boundaries and the lexer were chosen for.
+ * nothing, and again on 2026-09-19 — with the permission block's strings in
+ * `src/ui/strings.ts` and the managed-pricing entries in the vocabulary — with
+ * the same result. That is exactly what the boundaries and the lexer were chosen
+ * for.
  * The occurrences that WOULD have needed an entry under a looser design — six
  * spellings of `plan` in the embedded screen's strings, "the paid service", "never
  * asks you to upgrade anything inside Shopify" — are not findings at all here.
@@ -305,11 +339,23 @@ const FORBIDDEN_MANIFEST_KEYS = Object.freeze({
 /**
  * Access scopes about charging or subscriptions, keyed by the REASON.
  *
- * This app requests exactly two read-only permissions, `read_orders` and
- * `read_customers`, and `scripts/check-app-manifest.mjs` is what holds that set
- * equal to the frozen constants. This list is the narrower question the sibling
- * gate does not ask: whether the permission asked for is one that only makes
- * sense if money is going to move.
+ * This app requests SEVEN permissions — `read_orders` and `read_customers` to
+ * read, and `write_products`, `write_inventory`,
+ * `write_merchant_managed_fulfillment_orders`,
+ * `write_third_party_fulfillment_orders` and `write_orders` to write — and
+ * `scripts/check-app-manifest.mjs` is what holds that set equal to the frozen
+ * constants, while `scripts/check-scope-justification.mjs` is what holds each one
+ * to a written reason. This list is the narrower question neither sibling asks:
+ * whether the permission asked for is one that only makes sense if money is going
+ * to move.
+ *
+ * None of the five write permissions is. They write a catalogue, a stock level, a
+ * fulfilment order and a refund, and the refund is the one worth naming: it is
+ * money the MERCHANT returns to their own buyer for a return they accepted, which
+ * is the merchant's commerce and not a payment to this app. The permissions
+ * enumerated below are the other thing — an app reading its own subscription
+ * contracts, its purchase options or its payment terms has one reason to do so,
+ * and this app does not have it.
  *
  * @type {Readonly<Record<string, readonly string[]>>}
  */

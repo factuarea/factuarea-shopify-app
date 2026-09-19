@@ -8,6 +8,7 @@ import {
 	ADMIN_API_VERSION_PATTERN,
 	API_VERSION_FRESHNESS_WARNING_DAYS,
 	DEFAULT_ADMIN_API_VERSION,
+	REQUESTED_SCOPES,
 } from '../src/contract/constants.js';
 import type { AppConfig } from '../src/config/env.js';
 import { UnknownApiVersion } from '../src/contract/errors.js';
@@ -26,6 +27,12 @@ import {
  * Built as a literal rather than read from `process.env`, so this file never
  * depends on a machine having eleven variables set, and so a test can pin a
  * version the calendar does not know without editing anything real.
+ *
+ * The permission set is the ONE field taken from the frozen constant instead of
+ * written out. Nothing here goes through the environment loader, so a hand-copied
+ * set produces no red at all when the declared set changes — it just quietly goes
+ * on describing an app that no longer exists, which is how this file was still
+ * asserting a two-permission configuration after the set grew to seven.
  */
 function configWithVersion(adminApiVersion: string): AppConfig {
 	return {
@@ -34,7 +41,7 @@ function configWithVersion(adminApiVersion: string): AppConfig {
 		port: 8080,
 		shopifyClientId: 'client-id-for-tests',
 		shopifyClientSecret: 'client-secret-for-tests',
-		requestedScopes: ['read_orders', 'read_customers'],
+		requestedScopes: [...REQUESTED_SCOPES],
 		adminApiVersion,
 		sessionEncryptionKey: 'a'.repeat(64),
 		sessionStoreDir: '/var/lib/factuarea-shopify-app/sessions',

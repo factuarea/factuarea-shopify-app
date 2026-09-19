@@ -1,0 +1,18 @@
+{
+  "id": 1088327170,
+  "shop_id": 548380009,
+  "previous": [
+    "read_orders",
+    "read_customers"
+  ],
+  "current": [
+    "read_orders",
+    "read_customers",
+    "write_products",
+    "write_inventory",
+    "write_merchant_managed_fulfillment_orders",
+    "write_third_party_fulfillment_orders",
+    "write_orders"
+  ],
+  "updated_at": "2026-09-19T10:15:00-04:00"
+}

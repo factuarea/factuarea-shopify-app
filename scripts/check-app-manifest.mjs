@@ -6,24 +6,72 @@
  * The manifest is not documentation. It is what Shopify reads to decide which
  * permissions the install screen asks for, which Admin API version a webhook
  * body is serialised with, and — the expensive one — which address it delivers
- * the three mandatory compliance notices to. The code is what answers at those
- * addresses. Nothing in the platform compares the two, so a path renamed on one
- * side and not the other produces an app whose compliance webhooks are called at
- * an address that answers 404. The App Store review reads that as "does not
- * answer 401", because a 404 is not a 401, and the submission is suspended.
+ * each notice it sends to. The code is what answers at those addresses. Nothing
+ * in the platform compares the two, so a path renamed on one side and not the
+ * other produces an app whose webhooks are called at an address that answers
+ * 404. For a compliance notice the App Store review reads that as "does not
+ * answer 401", because a 404 is not a 401, and the submission is suspended; for
+ * the uninstall notice it means a store that stays half-installed for ever.
  *
  * Three points are compared, and they are the three the review can suspend for:
  *
  *   1. REQUESTED PERMISSIONS — `[access_scopes] scopes` against
- *      `REQUESTED_SCOPES`. Both authorisation legs run against the SAME Shopify
- *      application (`src/contract/constants.ts` §1), so a set that differs makes
- *      the backend's credential leg ask the merchant for consent a second time.
+ *      `REQUESTED_SCOPES`, PERMISSION BY PERMISSION and in both directions: one
+ *      the manifest declares and the code does not request is as wrong as the
+ *      reverse, and each is named on its own line rather than dumped as two
+ *      lists to diff by eye. Both authorisation legs run against the SAME
+ *      Shopify application (`src/contract/constants.ts` §1), so a set that
+ *      differs makes the backend's credential leg ask the merchant for consent a
+ *      second time. And, once the two sides hold the same permissions, their
+ *      ORDER: `shopify.app.toml` says in as many words that the set is written
+ *      "in the SAME ORDER as the constant", and the third site below compares
+ *      itself by name AND by order, so a manifest carrying the seven shuffled
+ *      used to satisfy every check here while breaking a promise two other files
+ *      are written against. The order finding names both sequences and is part of
+ *      THIS point, not a fourth one — the count the green line prints does not
+ *      move, because nothing new is being compared, only more of the same value.
  *   2. ADMIN API VERSION — `[webhooks] api_version` against
  *      `DEFAULT_ADMIN_API_VERSION`. Raising the pin means moving BOTH, together;
  *      this gate is what makes "together" a fact instead of an intention.
- *   3. THE THREE COMPLIANCE ADDRESSES — the `uri` of each
- *      `[[webhooks.subscriptions]]` that declares a compliance topic, against
- *      `WEBHOOK_TOPICS` restricted to `COMPLIANCE_WEBHOOK_ROUTES`.
+ *   3. EVERY DECLARED ADDRESS — the `uri` of each `[[webhooks.subscriptions]]`
+ *      against `WEBHOOK_TOPICS`, walked WHOLE and in both directions: a topic
+ *      the code serves that the manifest never subscribes, and a topic the
+ *      manifest subscribes that the code does not serve, are both findings, and
+ *      both name the topic and the two addresses. Subscriptions are read under
+ *      BOTH keys the Shopify CLI format uses — `compliance_topics` for the three
+ *      mandatory ones, `topics` for the application-lifecycle ones — because
+ *      "does the manifest send this notice where the code answers" is the same
+ *      question for all of them.
+ *
+ * Point 3 used to be "the three compliance addresses", and the hole that wording
+ * left was real and measured: `app/uninstalled` has always been in
+ * `WEBHOOK_TOPICS` and always been in the manifest, and NOTHING compared the two.
+ * Rename it on one side only and Shopify would deliver an uninstall to a 404
+ * while this gate stayed green. Adding a fifth subscription (`app/scopes_update`)
+ * without closing that hole would have doubled it instead.
+ * `COMPLIANCE_WEBHOOK_ROUTES` keeps its own meaning in the contract — it is the
+ * set the submission promises an exact 401 for, and what
+ * `test/complianceWebhooks.test.ts` probes — but it is no longer what this gate
+ * iterates, because address coherence was never a compliance-only question.
+ *
+ * ## The point this gate CANNOT see: the permission set has a THIRD site
+ *
+ * Point 1 compares two sites. There is a third, and it lives in another
+ * repository — the Factuarea monorepo:
+ *
+ *     backend/app/Integration/Infrastructure/Provider/Adapters/Shopify/
+ *         ShopifyOAuthAdapter.php  —  constant `REQUIRED_SCOPES`
+ *
+ * That is the set the backend's credential leg asks the merchant for. It has to
+ * be the SAME permissions in the SAME order, because both legs authorise against
+ * this one Shopify application, and a set that differs there makes the merchant
+ * consent twice. No gate in THIS repository can read it: the file is not here.
+ * Its guard lives on that side — the unit test `ShopifyOAuthAdapterTest` asserts
+ * the connector's set is exactly what this package declares, and names
+ * `../factuarea-shopify-app/src/contract/constants.ts` in its failure message.
+ *
+ * So green here means the manifest and the code OF THIS PACKAGE agree. It does
+ * not mean the connector agrees, and this gate never claims that it does.
  *
  * ## Usage
  *
@@ -31,8 +79,11 @@
  *
  * `manifest-path` defaults to `shopify.app.toml` at the package root. Exit codes:
  *
- *   - 0 — the three points agree ("3 points checked, 0 divergences" is printed,
- *     so a run is never silent).
+ *   - 0 — every point agrees. The run prints HOW MANY points it checked, with
+ *     the number of webhook addresses broken out of the total, so that a future
+ *     narrowing of the comparison is visible in the log instead of silent. The
+ *     counts are derived from the constants, never written down here: a gate
+ *     that hard-codes what it claims to have checked can claim anything.
  *   - 1 — at least one divergence, OR the manifest does not exist / cannot be
  *     read. See "Why a missing manifest is a FAILURE" below.
  *   - 2 — the gate itself could not run: the compiled constants are not there.
@@ -437,7 +488,10 @@ function uriPath(value) {
  * @typedef {Object} FrozenConstants
  * @property {readonly string[]} requestedScopes
  * @property {string} adminApiVersion
- * @property {Readonly<Record<string, string>>} compliancePaths topic -> path
+ * @property {Readonly<Record<string, string>>} webhookPaths
+ *   EVERY topic this app serves, mapped to the path that serves it — the whole
+ *   of `WEBHOOK_TOPICS`, not the compliance subset. The count of entries here is
+ *   what the green line reports as "webhook addresses".
  */
 
 /**
@@ -449,6 +503,30 @@ function uriPath(value) {
 function divergence(point, manifest, code) {
 	return { kind: 'divergence', point, manifest, code };
 }
+
+/**
+ * The two keys a `[[webhooks.subscriptions]]` block may list its topics under.
+ *
+ * `compliance_topics` is what the Shopify CLI format requires for the three
+ * mandatory privacy notices; `topics` is what every other subscription uses.
+ * Both are read, in this order, because a subscription is a subscription: the
+ * question this gate asks — is the notice sent where the code answers — does not
+ * change with the key it was written under. The key a topic WAS declared under is
+ * kept, so that a finding names the line the reader has to go and edit.
+ *
+ * @type {readonly string[]}
+ */
+const SUBSCRIPTION_TOPIC_KEYS = ['compliance_topics', 'topics'];
+
+/**
+ * Every address the manifest declares, as topic -> what was found.
+ *
+ * @typedef {Object} DeclaredAddress
+ * @property {string[]} paths every path declared for the topic, in file order.
+ *   More than one is itself a finding: two subscriptions for one topic means
+ *   Shopify picks, and the code answers at only one of them.
+ * @property {Set<string>} keys the subscription key(s) the topic appeared under.
+ */
 
 /**
  * Compares a manifest against the frozen constants on the three points.
@@ -482,15 +560,33 @@ export function checkManifest(manifestPath, constants) {
 	} else {
 		const declared = new Set(manifestScopes);
 		const expected = new Set(codeScopes);
+		let membershipAgrees = true;
 		for (const scope of manifestScopes) {
 			if (!expected.has(scope)) {
 				findings.push(divergence(`access_scopes.scopes["${scope}"]`, scope, ABSENT));
+				membershipAgrees = false;
 			}
 		}
 		for (const scope of codeScopes) {
 			if (!declared.has(scope)) {
 				findings.push(divergence(`access_scopes.scopes["${scope}"]`, ABSENT, scope));
+				membershipAgrees = false;
 			}
+		}
+
+		// ORDER, and only once the two sides hold the same permissions. See the
+		// header: the manifest promises the set is written in the order of the
+		// constant, and the THIRD site compares itself by name AND by order, so a
+		// manifest holding the seven shuffled keeps a promise nobody checks while
+		// breaking one two other files are written against.
+		//
+		// Guarded by `membershipAgrees` because a sequence cannot match while an
+		// element is missing or extra: the lines above already name every permission
+		// that differs, and a second line about the order would be noise on top of
+		// the finding that explains it. It is NOT a fourth point — the count the
+		// green line prints does not move — it is the rest of point 1.
+		if (membershipAgrees && manifestScopes.join(',') !== codeScopes.join(',')) {
+			findings.push(divergence('access_scopes.scopes (order)', manifestScopes.join(','), codeScopes.join(',')));
 		}
 	}
 
@@ -503,10 +599,10 @@ export function checkManifest(manifestPath, constants) {
 		findings.push(divergence('webhooks.api_version', manifestVersion, constants.adminApiVersion));
 	}
 
-	/* 3. The three compliance addresses ----------------------------------- */
+	/* 3. Every declared address ------------------------------------------- */
 
-	/** @type {Map<string, string[]>} topic -> every path declared for it */
-	const declaredPaths = new Map();
+	/** @type {Map<string, DeclaredAddress>} */
+	const declaredAddresses = new Map();
 	const singular = document.tables.get('webhooks.subscriptions');
 	const subscriptions = [...(document.arrayTables.get('webhooks.subscriptions') ?? [])];
 	if (singular !== undefined) {
@@ -517,37 +613,47 @@ export function checkManifest(manifestPath, constants) {
 	}
 
 	for (const subscription of subscriptions) {
-		const topics = readStringList(subscription, 'compliance_topics');
-		if (topics === null) {
-			continue;
-		}
 		const rawUri = readString(subscription, 'uri');
 		const resolved = rawUri === null ? '(no uri)' : (uriPath(rawUri) ?? `(unreadable uri: ${rawUri})`);
-		for (const topic of topics) {
-			const paths = declaredPaths.get(topic) ?? [];
-			paths.push(resolved);
-			declaredPaths.set(topic, paths);
+		for (const key of SUBSCRIPTION_TOPIC_KEYS) {
+			const topics = readStringList(subscription, key);
+			if (topics === null) {
+				continue;
+			}
+			for (const topic of topics) {
+				const entry = declaredAddresses.get(topic) ?? { paths: [], keys: new Set() };
+				entry.paths.push(resolved);
+				entry.keys.add(key);
+				declaredAddresses.set(topic, entry);
+			}
 		}
 	}
 
-	for (const [topic, expectedPath] of Object.entries(constants.compliancePaths)) {
+	// Direction A: everything the CODE serves has to be subscribed, at the same
+	// address. A topic the manifest never subscribes is the costliest failure of
+	// the three, because Shopify simply never calls — nothing anywhere errors.
+	for (const [topic, expectedPath] of Object.entries(constants.webhookPaths)) {
 		const point = `webhooks.subscriptions.uri["${topic}"]`;
-		const paths = declaredPaths.get(topic);
-		if (paths === undefined) {
+		const declared = declaredAddresses.get(topic);
+		if (declared === undefined) {
 			findings.push(divergence(point, ABSENT, expectedPath));
 			continue;
 		}
-		if (paths.length !== 1 || paths[0] !== expectedPath) {
-			findings.push(divergence(point, paths.join(' + '), expectedPath));
+		if (declared.paths.length !== 1 || declared.paths[0] !== expectedPath) {
+			findings.push(divergence(point, declared.paths.join(' + '), expectedPath));
 		}
 	}
 
-	for (const topic of declaredPaths.keys()) {
-		if (!Object.hasOwn(constants.compliancePaths, topic)) {
-			findings.push(
-				divergence(`webhooks.subscriptions.compliance_topics["${topic}"]`, topic, ABSENT),
-			);
+	// Direction B: everything the MANIFEST subscribes has to be served. A topic
+	// declared here that the code does not serve points Shopify at an address
+	// that answers 404 — and for an order topic it would also be a second owner
+	// for a behaviour the backend connector already owns.
+	for (const [topic, declared] of declaredAddresses) {
+		if (Object.hasOwn(constants.webhookPaths, topic)) {
+			continue;
 		}
+		const key = [...declared.keys].join(' + ');
+		findings.push(divergence(`webhooks.subscriptions.${key}["${topic}"]`, topic, ABSENT));
 	}
 
 	return findings;
@@ -600,28 +706,26 @@ async function loadConstants() {
 	const scopes = module.REQUESTED_SCOPES;
 	const version = module.DEFAULT_ADMIN_API_VERSION;
 	const topics = module.WEBHOOK_TOPICS;
-	const complianceRoutes = module.COMPLIANCE_WEBHOOK_ROUTES;
-	if (!Array.isArray(scopes) || typeof version !== 'string' || typeof topics !== 'object' || topics === null || !Array.isArray(complianceRoutes)) {
+	if (!Array.isArray(scopes) || typeof version !== 'string' || typeof topics !== 'object' || topics === null) {
 		throw new GateConfigurationError(
 			`the compiled constants do not export the shape this gate reads (REQUESTED_SCOPES, ` +
-				`DEFAULT_ADMIN_API_VERSION, WEBHOOK_TOPICS, COMPLIANCE_WEBHOOK_ROUTES). Check ${CONSTANTS_SOURCE}.`,
+				`DEFAULT_ADMIN_API_VERSION, WEBHOOK_TOPICS). Check ${CONSTANTS_SOURCE}.`,
 		);
 	}
 
+	// The WHOLE topic map, deliberately unfiltered. It used to be narrowed to the
+	// routes of `COMPLIANCE_WEBHOOK_ROUTES`, and that narrowing is the hole this
+	// gate had: a topic outside the compliance set was compared by nobody.
 	/** @type {Record<string, string>} */
-	const compliancePaths = {};
-	const compliance = new Set(complianceRoutes.map((route) => String(route)));
+	const webhookPaths = {};
 	for (const [topic, route] of Object.entries(topics)) {
-		const asPath = String(route);
-		if (compliance.has(asPath)) {
-			compliancePaths[topic] = asPath;
-		}
+		webhookPaths[topic] = String(route);
 	}
 
 	return {
 		requestedScopes: scopes.map((scope) => String(scope)),
 		adminApiVersion: version,
-		compliancePaths,
+		webhookPaths,
 	};
 }
 
@@ -630,9 +734,14 @@ const HELP_TEXT = `App manifest coherence gate.
   node check-app-manifest.mjs [manifest-path]
 
 Compares shopify.app.toml against the frozen constants of ${CONSTANTS_SOURCE} on
-three points: requested permissions, Admin API version and the addresses of the
-three mandatory compliance webhooks. A relative uri and an absolute one are both
-accepted; only the path is compared.
+three points: requested permissions — membership in both directions, and their
+order once the two sides hold the same ones — Admin API version and the address of
+EVERY webhook topic the code declares, compliance and application-lifecycle alike,
+in both directions. A relative uri and an absolute one are both accepted; only the
+path is compared.
+
+The permission set has a third site this gate cannot see: REQUIRED_SCOPES in
+ShopifyOAuthAdapter.php, in the Factuarea monorepo. Its own unit test guards it.
 
 'manifest-path' defaults to ${DEFAULT_MANIFEST}. Exit codes: 0 coherent,
 1 divergences or manifest missing, 2 the gate could not run (no compiled build).
@@ -671,8 +780,15 @@ async function main(argv) {
 	const findings = checkManifest(manifestPath, constants);
 
 	if (findings.length === 0) {
+		// Both numbers are DERIVED, so that narrowing the comparison narrows the
+		// claim with it. A gate that printed "3 points checked" while comparing
+		// one would be the phantom guardrail this repository exists to avoid, and
+		// the address count is broken out because that is the number that moved.
+		const addressCount = Object.keys(constants.webhookPaths).length;
+		const pointCount = 2 + addressCount;
 		process.stdout.write(
-			`app-manifest gate: 3 points checked, 0 divergences between ${site} and ${CONSTANTS_SOURCE}.\n`,
+			`app-manifest gate: ${pointCount} points checked (requested permissions, Admin API version, ` +
+				`${addressCount} webhook addresses), 0 divergences between ${site} and ${CONSTANTS_SOURCE}.\n`,
 		);
 		return EXIT_OK;
 	}

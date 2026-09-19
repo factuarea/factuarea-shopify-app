@@ -59,6 +59,43 @@ const SPANISH_SOURCE = path.join(FIXTURES, 'spanish.ts');
 const ENGLISH_MARKDOWN = path.join(FIXTURES, 'english.md');
 const ENGLISH_SOURCE = path.join(FIXTURES, 'english.ts');
 
+/**
+ * The two kinds the scope grew by: the app manifest and the environment example.
+ *
+ * They are fixtured as a pair like the other two kinds, because the gate is only
+ * shown to be looking at a kind when it has been seen to go red on it AND green
+ * on its correct counterpart. The environment example is the interesting one:
+ * its extension is in none of the gate's extension tables, so before the rule
+ * that a file named on the command line is always inspected it was collected by
+ * nothing and the run reported "no Spanish found" without having read a byte.
+ */
+const SPANISH_MANIFEST = path.join(FIXTURES, 'spanish.toml');
+const ENGLISH_MANIFEST = path.join(FIXTURES, 'english.toml');
+const SPANISH_ENV_EXAMPLE = path.join(FIXTURES, 'spanish.env.example');
+const ENGLISH_ENV_EXAMPLE = path.join(FIXTURES, 'english.env.example');
+
+/**
+ * A module of the shape this change adds to `src/`: a security module two
+ * directories deep. `src/security/grantCoverage.ts`, `src/webhooks/appScopesUpdate.ts`
+ * and `src/ui/reauthorise.ts` are all reached by the same recursion, and this
+ * fixture is the one place where that recursion is measured rather than assumed.
+ */
+const NESTED_FIXTURES = path.join(FIXTURES, 'nested');
+const NESTED_SPANISH_MODULE = path.join(NESTED_FIXTURES, 'security', 'grantCoverage.ts');
+
+/**
+ * What the frozen invocation of `check:english` has to name.
+ *
+ * The scope of this gate is its ARGUMENT LIST and nothing else — the script
+ * hardcodes no path, which is what lets it be copied unchanged into the sibling
+ * repositories. That single definition lives in `package.json`, and this list is
+ * what stops it being trimmed there without anybody noticing: drop a target and
+ * the assertion below names the exact command that has to be restored.
+ */
+const REQUIRED_SCOPE_TARGETS = ['src', 'docs', 'README.md', 'shopify.app.toml', '.env.example'];
+const GATE_INVOCATION_PREFIX = 'node scripts/check-english-only.mjs';
+const FROZEN_INVOCATION = `${GATE_INVOCATION_PREFIX} ${REQUIRED_SCOPE_TARGETS.join(' ')}`;
+
 /** The allowlist as it ships, so that every assertion below uses the real one. */
 function realAllowlist(): Record<string, string[]> {
 	return JSON.parse(readFileSync(ALLOWLIST_PATH, 'utf8')) as Record<string, string[]>;
@@ -287,28 +324,162 @@ test('the script says it is meant to be copied to the sibling repositories', () 
 });
 
 /* -------------------------------------------------------------------------- */
+/* The two kinds the scope grew by, and the rule that makes naming a file work  */
+/* -------------------------------------------------------------------------- */
+
+test('a file named on the command line is inspected whatever its extension', () => {
+	// `.example` is in none of the extension tables. Before the rule this
+	// asserts, naming `.env.example` collected nothing and the gate printed "no
+	// Spanish found" without having opened it — "I cannot see it" reported as "it
+	// is clean", which is the one outcome the exit codes of this gate exist to
+	// make impossible.
+	const findings = scan([SPANISH_ENV_EXAMPLE], realAllowlist());
+
+	assert.ok(
+		findings.length > 0,
+		'a file named explicitly must be read; an unknown extension is not a reason to report it clean',
+	);
+	assert.ok(
+		findings.every((finding) => finding.file.endsWith('spanish.env.example')),
+		'only the named file may be reported',
+	);
+
+	const run = runGate([SPANISH_ENV_EXAMPLE]);
+	assert.equal(run.status, 1, `expected exit 1, got ${run.status}. stdout: ${run.stdout} stderr: ${run.stderr}`);
+});
+
+test('the English environment example is passed with no finding', () => {
+	// A fixture that does not exist is skipped with a warning and produces no
+	// finding, which would make this assertion pass by absence.
+	assert.ok(existsSync(ENGLISH_ENV_EXAMPLE), 'the positive fixture must exist, or this test passes by not looking');
+
+	const findings = scan([ENGLISH_ENV_EXAMPLE], realAllowlist());
+
+	assert.deepEqual(
+		findings.map((finding) => `${finding.file}:${finding.line}: ${finding.text}`),
+		[],
+		'the positive half of the pair must be silent, or the negative half proves nothing',
+	);
+});
+
+test('the manifest kind is swept whole, its hash comments included', () => {
+	const findings = scan([SPANISH_MANIFEST], realAllowlist());
+
+	assert.ok(findings.length >= 2, `expected the comment and the value, got ${findings.length}`);
+
+	const reported = findings.map((finding) => finding.text);
+	assert.ok(
+		reported.some((text) => text.startsWith('#')),
+		`a hash comment of the manifest must be reported: ${reported.join(' | ')}`,
+	);
+	assert.ok(
+		reported.some((text) => text.includes('=')),
+		`a declared value of the manifest must be reported: ${reported.join(' | ')}`,
+	);
+});
+
+test('the English manifest fixture is passed with no finding', () => {
+	assert.ok(existsSync(ENGLISH_MANIFEST), 'the positive fixture must exist, or this test passes by not looking');
+
+	const findings = scan([ENGLISH_MANIFEST], realAllowlist());
+
+	assert.deepEqual(
+		findings.map((finding) => `${finding.file}:${finding.line}: ${finding.text}`),
+		[],
+		'an English manifest must be silent, permission identifiers and all',
+	);
+});
+
+test('walking a directory still goes by extension, so the rule is about naming a file', () => {
+	// The counterpart of the rule above, and the reason it is a rule about the
+	// ARGUMENT and not a new extension in the tables: a walk cannot ask whether
+	// an unknown extension holds prose, while somebody who types the path has
+	// already answered that question.
+	const findings = scan([FIXTURES], realAllowlist());
+	const reportedFiles = new Set(findings.map((finding) => path.basename(finding.file)));
+
+	assert.ok(
+		!reportedFiles.has('spanish.env.example'),
+		'a walked file with an unknown extension is not collected; only a named one is',
+	);
+	assert.ok(reportedFiles.has('spanish.toml'), 'the walk still collects the known plain-text kinds');
+	assert.ok(reportedFiles.has('spanish.md'), 'the walk still collects Markdown');
+	assert.ok(reportedFiles.has('spanish.ts'), 'the walk still collects sources');
+});
+
+test('the sweep reaches a module nested inside a directory of the tree it is given', () => {
+	// `src/security/grantCoverage.ts`, `src/webhooks/appScopesUpdate.ts` and
+	// `src/ui/reauthorise.ts` are all two levels below the `src` argument. This
+	// fixture has the same shape, and a Spanish string inside it has to be
+	// reported with its nested path, not merely counted.
+	const findings = scan([NESTED_FIXTURES], realAllowlist());
+
+	const nested = findings.filter((finding) =>
+		finding.file.split(path.sep).join('/').endsWith('nested/security/grantCoverage.ts'),
+	);
+
+	assert.ok(
+		nested.length > 0,
+		`the recursion must reach the nested module: ${findings.map((finding) => finding.file).join(', ')}`,
+	);
+	assert.ok(
+		nested.some((finding) => finding.markers.some((marker) => marker.startsWith('Spanish word'))),
+		'the Spanish inside the nested module must be named, not just located',
+	);
+	assert.ok(existsSync(NESTED_SPANISH_MODULE), 'the nested fixture must be the file the assertion above names');
+});
+
+/* -------------------------------------------------------------------------- */
 /* The real scope of this repository is clean today                            */
 /* -------------------------------------------------------------------------- */
 
-test('the frozen scope of check:english is the scope this test measures', () => {
+/**
+ * The targets of the frozen invocation, read from `package.json`.
+ *
+ * Parsed rather than hardcoded so that the sweep measured below is whatever the
+ * repository actually runs. The list it has to contain is asserted separately:
+ * one definition of the scope, and a test that it cannot shrink in silence.
+ */
+function frozenScopeTargets(): string[] {
 	const manifest = JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8')) as {
 		scripts?: Record<string, string>;
 	};
 	const script = manifest.scripts?.['check:english'] ?? '';
 
-	assert.equal(
-		script,
-		'node scripts/check-english-only.mjs src docs README.md',
-		'the scope below is copied from this script; if it changed, this test is measuring the wrong thing',
+	assert.ok(
+		script.startsWith(GATE_INVOCATION_PREFIX),
+		`check:english must run this gate and nothing else, got: ${script}`,
 	);
+
+	return script
+		.slice(GATE_INVOCATION_PREFIX.length)
+		.trim()
+		.split(/\s+/)
+		.filter((target) => target !== '');
+}
+
+test('the frozen scope names every tree and file this gate has to sweep', () => {
+	const targets = frozenScopeTargets();
+
+	for (const required of REQUIRED_SCOPE_TARGETS) {
+		assert.ok(
+			targets.includes(required),
+			`check:english no longer sweeps "${required}". The frozen invocation is: ${FROZEN_INVOCATION}`,
+		);
+	}
 });
 
-test('src, docs and README.md are free of Spanish today', () => {
-	// Paths that do not exist yet are skipped with a warning: `docs/` and
-	// `README.md` are written by a later phase, and a gate that dies on a
-	// not-yet-written README teaches everybody to stop running it.
+test('the declared scope is free of Spanish today', () => {
+	// Paths that do not exist yet are skipped with a warning: a document written
+	// by a later phase must not make the gate die, or everybody stops running it.
+	//
+	// The sweep is the union of what `package.json` declares and what this file
+	// requires, so the measurement holds while the two are being brought into
+	// line rather than only afterwards.
+	const swept = [...new Set([...frozenScopeTargets(), ...REQUIRED_SCOPE_TARGETS])];
+
 	const findings = scan(
-		[path.join(ROOT, 'src'), path.join(ROOT, 'docs'), path.join(ROOT, 'README.md')],
+		swept.map((target) => path.join(ROOT, target)),
 		realAllowlist(),
 	);
 

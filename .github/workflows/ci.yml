@@ -5,14 +5,17 @@ name: CI
 # One job, and it runs ONE command: `npm run verify`. That is deliberate. `verify`
 # is the frozen script name every phase of this package was written against
 # (`package.json`), and it already chains the whole pipeline in the order the
-# pieces depend on each other: build, typecheck, the test suite, and then the
-# gates — legacy Admin API calls, English-only text, manifest coherence, the
-# protected-data dossier and buyer personal data.
+# pieces depend on each other: build, typecheck, the test suite, and then every
+# `check:*` gate the package declares — which come after the build because they
+# read the COMPILED constants.
 #
-# Re-listing those steps here as separate `run:` lines would create a SECOND
-# definition of what "verified" means, and the two would drift: a gate added to
-# `verify` would keep passing locally while this file kept not running it, and
-# nothing would report the gap. One name, one definition, one place to change it.
+# The gates are deliberately NOT named here, not even in prose. Re-listing them —
+# as separate `run:` lines or as a sentence like this one used to carry — creates
+# a SECOND definition of what "verified" means, and the two drift: the gate the
+# write-scope extension added (`check:scope-justification`) would have had to be
+# added here as well, and the one before it (`check:no-paywall`) had already gone
+# missing from this comment while `verify` was running it all along. One name, one
+# definition, one place to change it.
 #
 # The test script carries its own guard against the failure this arrangement could
 # otherwise hide: a runner that matches zero test files reports zero tests and

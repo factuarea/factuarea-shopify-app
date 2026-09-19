@@ -14,6 +14,7 @@ import { createServer } from './server.js';
 import { createEmbeddedScreenHandler } from './ui/embedded.js';
 import { buildLinkAccountUrl } from './ui/linkAccount.js';
 import type { LinkState } from './ui/render.js';
+import { createAppScopesUpdateReceiver } from './webhooks/appScopesUpdate.js';
 import { createAppUninstalledReceiver } from './webhooks/appUninstalled.js';
 import { handleCustomersDataRequest } from './webhooks/customersDataRequest.js';
 import { handleCustomersRedact } from './webhooks/customersRedact.js';
@@ -122,6 +123,11 @@ function start(): void {
 			customersRedact: handleCustomersRedact,
 			shopRedact: createShopRedactReceiver(sessionStore),
 			appUninstalled: createAppUninstalledReceiver(sessionStore),
+			// Built over the SAME session store as the uninstall receiver, because it
+			// does the same thing for the same reason: a store whose grant stopped
+			// covering what this app declares stops having a session, so the next
+			// launch authorises instead of serving a screen the grant cannot back.
+			appScopesUpdate: createAppScopesUpdateReceiver(sessionStore),
 		},
 	});
 

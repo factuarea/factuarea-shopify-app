@@ -15,7 +15,16 @@
 #
 #   1. `[access_scopes] scopes`      against `REQUESTED_SCOPES`
 #   2. `[webhooks] api_version`      against `DEFAULT_ADMIN_API_VERSION`
-#   3. the three `uri` values below  against `ROUTES` via `WEBHOOK_TOPICS`
+#   3. EVERY `uri` declared below    against `ROUTES` via `WEBHOOK_TOPICS`
+#
+# Point 3 used to read "the three compliance `uri` values", and the gap that
+# wording left was real and measured: the uninstall notice has always been
+# declared here and in `WEBHOOK_TOPICS`, and nothing compared the two — rename it
+# on one side only and Shopify would deliver an uninstall to a 404 while the gate
+# stayed green. The comparison now walks the whole topic map in both directions
+# (a topic the manifest declares that the code does not serve is as broken as the
+# reverse), which is what makes adding a fifth subscription safe instead of
+# doubling an existing hole.
 #
 # Every value here is therefore COPIED FROM THE CODE and from nowhere else. If one
 # of them has to change, it changes in `src/contract/constants.ts` and here, in the
@@ -61,8 +70,17 @@ embedded = true
 # either side makes the backend's credential leg show the merchant a second consent
 # screen — the thing the two-leg design exists to avoid.
 #
-# Read-only, and only these two. No write permission of any kind is requested.
-scopes = "read_orders,read_customers"
+# Two to READ and five to WRITE, in the SAME ORDER as the constant. Each one is
+# justified permission by permission in `SCOPE_JUSTIFICATIONS`, next to the set in
+# `src/contract/constants.ts`, and again in `docs/PROTECTED-CUSTOMER-DATA.md` for
+# the reviewer. The five write permissions are exercised by the Factuarea backend
+# connector with the token this app obtains; this app mutates nothing in the store.
+#
+# BREAKING for every store already installed: Shopify does not re-consent on its
+# own, so each one keeps the grant it authorised with until its merchant authorises
+# again. Until then the app sends it back to the permission screen and the outbound
+# lane stays inert for that store, on purpose and visibly.
+scopes = "read_orders,read_customers,write_products,write_inventory,write_merchant_managed_fulfillment_orders,write_third_party_fulfillment_orders,write_orders"
 
 # Tokens are obtained through the app's own authorisation leg, not granted at
 # install time: the launch entry point mints a single-use state and redirects to
@@ -137,3 +155,19 @@ uri = "/webhooks/shop/redact"
 [[webhooks.subscriptions]]
 topics = ["app/uninstalled"]
 uri = "/webhooks/app/uninstalled"
+
+# Also NOT a compliance topic — it is the second application-lifecycle notice, and
+# it is what keeps a store's session honest between launches. Shopify emits it
+# whenever the access scopes of an installation are modified, in EITHER direction.
+# When the set it reports still covers what this app declares, the receiver does
+# nothing: widening a grant must never cost a merchant their session. When it no
+# longer covers it — a merchant who removed a permission from their admin — the
+# receiver deletes that store's session, exactly as the uninstall notice does and
+# through the same collaborator, so the next launch authorises again instead of
+# serving a screen backed by a grant that cannot do what the screen promises.
+#
+# It is `ROUTES.appScopesUpdate` in `src/contract/constants.ts`, and it is signed,
+# verified and answered by the same guard as the other four.
+[[webhooks.subscriptions]]
+topics = ["app/scopes_update"]
+uri = "/webhooks/app/scopes_update"

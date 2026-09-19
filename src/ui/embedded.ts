@@ -4,16 +4,18 @@ import { join } from 'node:path';
 
 import { AdminApiError, type AdminGraphQLClient } from '../admin/graphqlClient.js';
 import { ApiVersionExpiringSoon, assertFresh } from '../admin/apiVersion.js';
-import { SHOP_SETTINGS_DOCUMENT, type ShopSettingsResult } from '../admin/documents.js';
+import { SHOP_AND_GRANT_DOCUMENT, type ShopAndGrantResult } from '../admin/documents.js';
 import type { AppConfig } from '../config/env.js';
 import { ROUTES, SHOPIFY_HEADERS, STATUS } from '../contract/constants.js';
 import { CredentialRevoked } from '../contract/errors.js';
 import type { StoreSession } from '../contract/types.js';
 import { securityHeadersFor } from '../http/securityHeaders.js';
+import { coverageOf } from '../security/grantCoverage.js';
 import { readSessionTokenFromAuthorizationHeader, verifySessionToken } from '../security/sessionToken.js';
 import { TokenCipherError } from '../sessions/encryption.js';
 import { SESSION_FILE_SUFFIX, type SessionStore } from '../sessions/sessionStore.js';
-import { renderSettingsScreen, type LinkState } from './render.js';
+import { buildReauthoriseUrl } from './reauthorise.js';
+import { renderSettingsScreen, type LinkState, type PermissionsState } from './render.js';
 import { SCREEN_STRINGS } from './strings.js';
 
 /**
@@ -32,7 +34,8 @@ import { SCREEN_STRINGS } from './strings.js';
  *      an EMPTY BODY and no hint of which of the ten checks failed.
  *   3. RESOLVE THE STORE'S SESSION, keyed by the domain the TOKEN asserts and
  *      never by the `shop` parameter the browser sent.
- *   4. ASK SHOPIFY FOR THE STORE NAME, with the one query document this app has.
+ *   4. ASK SHOPIFY FOR THE STORE NAME AND FOR THE PERMISSIONS THIS STORE GRANTED,
+ *      with the one query document this app has — one round trip, both answers.
  *      That call doubles as the credential probe of `design.md` D10: a revoked
  *      credential means the app has to authorise the store again, and the answer
  *      is a redirect to the install entry rather than a screen.
@@ -40,6 +43,38 @@ import { SCREEN_STRINGS } from './strings.js';
  *   6. RECORD THE ACCESS: four fields and a result, and never the data that came
  *      back (`docs/STAFF-ACCESS.md`, section 3).
  *   7. SERVE THE SCREEN, 200, with this store's framing headers.
+ *
+ *
+ * ## The permission block, and the rule it obeys
+ *
+ * Since this app started asking for write permissions, the screen also says what
+ * THIS store granted: that nothing is missing, or what is missing and what stops
+ * happening while it is. The state is composed here and painted by
+ * `src/ui/render.ts`, and it obeys the rule the connection block already obeys
+ * (`design.md` D10): NO MESSAGE SAYS THAT SOMETHING IS HAPPENING WHILE IT IS NOT.
+ *
+ * Three consequences, and all three are decisions of this file:
+ *
+ *   - THE GRANT COSTS NO EXTRA ROUND TRIP. It is a field of the document that was
+ *     already being sent, so it arrives in the same answer as the store name
+ *     (`design.md` D3). This screen is served inside a merchant's admin, and a
+ *     second query per load — to learn something the first answer could have
+ *     carried — is a cost paid on every load, forever.
+ *   - A GRANT THAT COULD NOT BE READ IS NOT A GRANT. A query that failed, a field
+ *     a later API version renamed, a list that is not a list: none of those is
+ *     evidence that the store granted too little, and none of them may be painted
+ *     as "everything is granted" either. All of them produce
+ *     `{ outcome: 'unavailable' }`, the block is left out, and the sentence that
+ *     explains its absence is added by the renderer rather than pushed from here
+ *     — one fact with one owner, so the missing block and its explanation cannot
+ *     be separated (`noticesFor` in `src/ui/render.ts`).
+ *   - THE GRANT IS COMPARED AND DISCARDED. It is never returned to a caller, never
+ *     written to the access record and never persisted: what this app keeps per
+ *     store is four fields and stays four (`design.md` D12).
+ *
+ * The destination of the re-authorisation action is composed here too, from the
+ * domain the VERIFIED token asserts and never from the `shop` parameter — the
+ * same rule as the account link, for the same reason, and see below.
  *
  *
  * ## Where the token comes from, and why two places is not two rules
@@ -66,9 +101,11 @@ import { SCREEN_STRINGS } from './strings.js';
  * It is parsed, and it is handed to `verifySessionToken` because the frozen
  * signature carries it — and that function deliberately ignores it. The identity
  * of the request is the `dest` claim of the verified token, and it is that value
- * that keys the session lookup, the outgoing Admin API call and the framing
- * header. A screen keyed off the parameter would let whoever holds any valid token
- * choose which store to be served.
+ * that keys the session lookup, the outgoing Admin API call, the framing header
+ * and BOTH destinations the screen offers — the account link and the
+ * re-authorisation. A screen keyed off the parameter would let whoever holds any
+ * valid token choose which store to be served; a re-authorisation keyed off it
+ * would send this merchant to the permission screen of somebody else's store.
  *
  *
  * ## Nothing is read from the request body
@@ -151,10 +188,16 @@ export interface AdminApiAccessLogger {
  * A `Pick` rather than the whole `AppConfig` for the same reason
  * `createSessionStore` takes one: it says exactly which keys a misconfiguration
  * could break, and a test builds one without inventing eleven values.
+ *
+ * `appUrl` joined the list when the screen started offering re-authorisation. The
+ * destination has to be ABSOLUTE — the merchant presses inside the Shopify admin's
+ * frame, so a relative path would resolve against the admin's origin and 404 there
+ * — and composing an absolute address needs this app's own public base
+ * (`src/ui/reauthorise.ts`, §2).
  */
 export type EmbeddedScreenConfig = Pick<
 	AppConfig,
-	'shopifyClientId' | 'shopifyClientSecret' | 'sessionStoreDir' | 'adminApiVersion'
+	'shopifyClientId' | 'shopifyClientSecret' | 'sessionStoreDir' | 'adminApiVersion' | 'appUrl'
 >;
 
 /** Everything the handler is given. Nothing is imported from a module-level singleton. */
@@ -197,6 +240,24 @@ export interface EmbeddedScreenDependencies {
 	 * can assert on the destination that reaches the markup.
 	 */
 	readonly linkAccountUrl: (shopDomain: string) => string;
+
+	/**
+	 * Where the re-authorisation action goes, for this store.
+	 *
+	 * Composed by `src/ui/reauthorise.ts` from the configured `appUrl` and the
+	 * domain of the VERIFIED session token, exactly as `linkAccountUrl` is composed
+	 * from the same verified domain. The argument that must NEVER reach it is the
+	 * `shop` query parameter of the current request.
+	 *
+	 * OPTIONAL, UNLIKE ITS NEIGHBOUR, and the difference is deliberate rather than
+	 * an inconsistency. `linkAccountUrl` needs `factuareaBaseUrl`, which is not in
+	 * {@link EmbeddedScreenConfig}, so only the composition root can build it;
+	 * everything this one needs is already in that configuration, so the default
+	 * below is exact and the wiring has nothing to remember. A required field here
+	 * would have made the composition root fail to compile in order to pass a value
+	 * it would have derived from what it already hands over.
+	 */
+	readonly reauthoriseUrl?: (shopDomain: string) => string;
 
 	/** Where access records go. Defaults to one JSON line per record on standard output. */
 	readonly logger?: AdminApiAccessLogger;
@@ -263,6 +324,8 @@ export function createEmbeddedScreenHandler(
 ): (request: EmbeddedScreenRequest) => Promise<EmbeddedScreenResponse> {
 	const { config, sessionStore, adminClient, resolveLinkState, linkAccountUrl } = dependencies;
 	const logger = dependencies.logger ?? standardOutputAccessLogger();
+	const reauthoriseUrl =
+		dependencies.reauthoriseUrl ?? ((shopDomain: string) => buildReauthoriseUrl(shopDomain, config));
 	const now = dependencies.now ?? Date.now;
 	const isKnownShop = storedSessionExists(config.sessionStoreDir);
 
@@ -299,13 +362,13 @@ export function createEmbeddedScreenHandler(
 		}
 
 		const at = new Date(now()).toISOString();
-		const lookup = await readStoreName(adminClient, session);
+		const lookup = await readShopAndGrant(adminClient, session);
 
 		logger.adminApiAccess({
 			actor: `embedded-screen:${shopDomain}`,
 			at,
 			shopDomain,
-			document: documentNameOf(SHOP_SETTINGS_DOCUMENT),
+			document: documentNameOf(SHOP_AND_GRANT_DOCUMENT),
 			outcome: lookup.outcome,
 		});
 
@@ -327,12 +390,17 @@ export function createEmbeddedScreenHandler(
 
 		const link = await readLinkState(resolveLinkState, shopDomain, notices);
 
+		// The notice for an unreadable grant is NOT pushed here. It belongs to the
+		// state, and the renderer derives it from the state, so the absent block and
+		// the sentence explaining its absence cannot be set one without the other.
 		const body = renderSettingsScreen({
 			apiKey: config.shopifyClientId,
 			shopName: lookup.shopName ?? shopDomain,
 			shopDomain,
 			link,
 			linkAccountUrl: linkAccountUrl(shopDomain),
+			permissions: lookup.permissions,
+			reauthoriseUrl: reauthoriseUrl(shopDomain),
 			notices,
 			apiVersionWarning: apiVersionWarningFor(config.adminApiVersion, new Date(now())),
 		});
@@ -345,16 +413,23 @@ export function createEmbeddedScreenHandler(
 	};
 }
 
-/** What the one Admin API call produced. */
-interface StoreNameLookup {
+/** What the one Admin API call produced: both halves of the one answer. */
+interface ShopAndGrantLookup {
 	readonly outcome: AdminApiAccessOutcome;
 	/** The store's name, when Shopify returned one. */
 	readonly shopName: string | undefined;
+	/** What this store granted, or that nobody could find out. */
+	readonly permissions: PermissionsState;
 }
 
 /**
  * Runs the single query document against the store, and classifies whatever
  * happened.
+ *
+ * ONE CALL, TWO ANSWERS. The document asks for the store name and for the
+ * permissions this installation holds in the same round trip, so reading the
+ * grant costs nothing on top of the credential probe the screen was already
+ * paying for (`design.md` D3).
  *
  * A revoked credential and an unreadable one are the SAME event to this screen:
  * `TokenCipherError` means the stored ciphertext no longer decrypts — a rotated
@@ -368,36 +443,85 @@ interface StoreNameLookup {
  * and a notice saying why. Refusing to render a connection state because a
  * decorative field is missing would turn a slow upstream into an app that looks
  * broken.
+ *
+ * THE RECORDED OUTCOME GOES ON DESCRIBING THE STORE NAME, and that is a decision
+ * rather than an oversight. It is what the notice under it is about, so keying it
+ * off a second, independent field would put `storeNameUnavailable` on the screen
+ * of a merchant whose store name arrived perfectly. An answer that carried the
+ * name and no readable grant is a call that reached Shopify and was answered,
+ * which is what an access record says; what the merchant needs to know about the
+ * grant is on the screen, in the permission state, where it is theirs to read.
  */
-async function readStoreName(
+async function readShopAndGrant(
 	adminClient: AdminGraphQLClient,
 	session: StoreSession,
-): Promise<StoreNameLookup> {
+): Promise<ShopAndGrantLookup> {
 	try {
-		const result = await adminClient.query<ShopSettingsResult>(session, SHOP_SETTINGS_DOCUMENT);
+		const result = await adminClient.query<ShopAndGrantResult>(session, SHOP_AND_GRANT_DOCUMENT);
 		const name = result?.shop?.name;
+		const permissions = permissionsFrom(result);
 
 		// The client returns whatever Shopify sent, typed by the caller's
 		// expectation rather than validated against it, so the shape is checked
 		// here. A missing name is a lookup that did not produce one, not a screen
 		// that paints `undefined` at the merchant.
 		return typeof name === 'string' && name.trim().length > 0
-			? { outcome: 'succeeded', shopName: name }
-			: { outcome: 'failed', shopName: undefined };
+			? { outcome: 'succeeded', shopName: name, permissions }
+			: { outcome: 'failed', shopName: undefined, permissions };
 	} catch (error) {
 		if (error instanceof CredentialRevoked || error instanceof TokenCipherError) {
-			return { outcome: 'revoked', shopName: undefined };
+			return { outcome: 'revoked', shopName: undefined, permissions: { outcome: 'unavailable' } };
 		}
 
 		if (error instanceof AdminApiError) {
 			return {
 				outcome: error.code === 'admin_timed_out' ? 'timed-out' : 'failed',
 				shopName: undefined,
+				permissions: { outcome: 'unavailable' },
 			};
 		}
 
 		throw error;
 	}
+}
+
+/**
+ * The permission state carried by an answer, or the absence of one.
+ *
+ * READ STRICTLY, AND IN ONE DIRECTION ONLY. Anything that is not the shape the
+ * document asked for — a `currentAppInstallation` that is not there, a list that
+ * is not a list, an element without a `handle` that is a string — produces
+ * `unavailable` and never a coverage result. The temptation is to keep the
+ * handles that did read and compare those, and it is exactly the wrong direction:
+ * a partial list reads as a SHORT GRANT, and a short grant sends a merchant to
+ * re-authorise a store that may have granted everything. "Nobody could find out"
+ * is the only true answer to a shape nobody recognises (`design.md` D10).
+ *
+ * The grant is compared here and DISCARDED. Neither the handles nor the coverage
+ * leave this function except as the state the screen paints: nothing is returned
+ * to a caller that stores things, nothing reaches the access record, and nothing
+ * is persisted (`design.md` D12).
+ */
+function permissionsFrom(answer: ShopAndGrantResult | undefined): PermissionsState {
+	const scopes: unknown = answer?.currentAppInstallation?.accessScopes;
+
+	if (!Array.isArray(scopes)) {
+		return { outcome: 'unavailable' };
+	}
+
+	const granted: string[] = [];
+
+	for (const scope of scopes) {
+		const handle: unknown = (scope as { readonly handle?: unknown } | null | undefined)?.handle;
+
+		if (typeof handle !== 'string') {
+			return { outcome: 'unavailable' };
+		}
+
+		granted.push(handle);
+	}
+
+	return { outcome: 'read', coverage: coverageOf(granted) };
 }
 
 /**

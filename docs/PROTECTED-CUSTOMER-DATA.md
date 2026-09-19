@@ -13,12 +13,17 @@ than a statement of intent. Everything below follows from that.
 
 **What this app does and does not do.** It authorizes the merchant's store,
 serves an embedded settings screen inside the Shopify admin, answers the three
-mandatory compliance webhooks and the uninstall notice, and runs exactly one
-Admin API query — for the store's own name. It does **not** receive order
-webhooks, read orders, read customers or issue invoices. Those belong to the
-Factuarea backend, a separate deployment reached through a separate authorization
-leg; the split, and why it exists, is written in section 1 of the frozen contract
-at [`src/contract/constants.ts`](../src/contract/constants.ts).
+mandatory compliance webhooks, the uninstall notice and the scope-change notice,
+and runs exactly one Admin API query — for the store's own name, its permanent
+domain and the permissions that installation was granted. It does **not** receive
+order webhooks, read orders, read customers, issue invoices or send a single
+mutation to any store. That last one still holds now that the app requests five
+write permissions, and section 1 says who does exercise them and what this
+deployment is able to send at all. Reading orders, reading customers and writing
+into the store belong to the Factuarea backend, a separate deployment reached
+through a separate authorization leg; the split, and why it exists, is written in
+section 1 of the frozen contract at
+[`src/contract/constants.ts`](../src/contract/constants.ts).
 
 **How to read this dossier.** Each of the seven sections answers one question and
 then points at the thing in this repository that makes the answer true — a
@@ -36,7 +41,7 @@ else:
 | Field | What it is | Why it cannot be dropped |
 | --- | --- | --- |
 | `shopDomain` | The permanent `<store>.myshopify.com` domain | It is the identity of the store and the key of the record |
-| `encryptedAccessToken` | The store's Shopify access token, encrypted at rest | Without it the embedded screen cannot ask Shopify for the store's own name |
+| `encryptedAccessToken` | The store's Shopify access token, encrypted at rest | Without it the app cannot ask Shopify for the three fields the settings screen needs: the store's own name, its permanent domain and the permissions that installation was granted |
 | `installedAt` | When the store authorized the app | Support and audit: when access was granted |
 | `lastAccessedAt` | When the session was last used | It is the retention clock (section 2) |
 
@@ -57,22 +62,63 @@ The list is enumerated once, as `STORE_SESSION_FIELDS` in
   four.
 
 **The only Admin API call this app makes.** One query, held as a constant in
-[`src/admin/documents.ts`](../src/admin/documents.ts), asking for the store's
-name and domain so the settings screen can say which store it is showing. There
-is one client that can emit at all
+[`src/admin/documents.ts`](../src/admin/documents.ts), asking for **three
+fields**: the store's name and its permanent domain, so the settings screen can
+say which store it is showing, and the identifiers of the permissions this
+installation was granted, so the app can tell whether it may serve that screen at
+all. None of the three is personal data of a buyer — a store is not a natural
+person, and a permission identifier is configuration. The inventory in that file
+still holds exactly **one** document after the write permissions were added: the
+granted set travels as a field of the query that already existed, not as a second
+call. There is one client that can emit at all
 ([`src/admin/graphqlClient.ts`](../src/admin/graphqlClient.ts)), and any future
 query has to be added to that same enumerated file, where it is visible.
 
 ### Purpose limitation and consent
 
-The app requests two read permissions at install time, `read_orders` and
-`read_customers` ([`src/contract/constants.ts`](../src/contract/constants.ts),
-`REQUESTED_SCOPES`). It does not use them itself. They are requested because
-there is exactly **one** Shopify application behind two authorization legs — the
-app's own install leg and the Factuarea backend's credential leg — and the two
-must request the identical set, or the merchant is asked to consent a second
-time. The permissions are used by the Factuarea backend for one purpose: turning
-the merchant's orders into legally valid invoices for that merchant.
+The app requests **seven permissions** at install time — two to read and five to
+write — enumerated as `REQUESTED_SCOPES` in
+[`src/contract/constants.ts`](../src/contract/constants.ts), beside the table of
+written justifications (`SCOPE_JUSTIFICATIONS`) that the scope-justification gate
+of this repository compares with this section, permission by permission. **This
+app exercises none of the seven itself.**
+
+| Permission | Why it is requested | Who exercises it |
+| --- | --- | --- |
+| `read_orders` | Orders, lines, taxes and refunds: the material an invoice is made of | The Factuarea backend connector |
+| `read_customers` | The buyer's name, billing address and tax identifier, which a complete invoice requires | The Factuarea backend connector |
+| `write_products` | Publishing the catalogue and its prices into the store | The Factuarea backend connector |
+| `write_inventory` | Publishing available stock into the store | The Factuarea backend connector |
+| `write_merchant_managed_fulfillment_orders` | Publishing preparation and shipment with its tracking, for orders the merchant serves from their own locations | The Factuarea backend connector |
+| `write_third_party_fulfillment_orders` | The same, for orders assigned to the locations of an external logistics operator | The Factuarea backend connector |
+| `write_orders` | Publishing the refund of a return the merchant has accepted | The Factuarea backend connector |
+
+**Who exercises the five write permissions, said plainly because it is the
+question the review asks.** All five are exercised by the **Factuarea backend
+connector** — a separate deployment, with its own dossier — using the token this
+application obtains. **This app mutates nothing in the store and is not going to.**
+Everything it is able to send to the Admin API is the single query enumerated in
+[`src/admin/documents.ts`](../src/admin/documents.ts), emitted by the single
+client in [`src/admin/graphqlClient.ts`](../src/admin/graphqlClient.ts); that
+inventory is the claim, and it is one a reviewer can read in a minute rather than
+an assurance.
+
+**What a granted permission does and does not promise.** A permission is a
+capability, not a use, and this dossier does not pretend otherwise: `write_orders`
+is write access to the store's orders, and an order carries the buyer's details.
+So the claim made here is about USE, which is the part that can be checked — the
+inventory of documents above, the single client, and the gates that fail the build
+if a second call form appears. What the connector does with each permission is the
+one purpose named in the table, and the objects it writes are listed in the
+questionnaire at the end of this dossier.
+
+The seven are requested here because there is exactly **one** Shopify application
+behind two authorization legs — the app's own install leg and the Factuarea
+backend's credential leg — and the two must request the identical set, or the
+merchant is asked to consent a second time. All seven serve the one relationship
+the merchant already has with Factuarea: turning that merchant's orders into
+legally valid invoices, and publishing back into that merchant's own store what
+their own catalogue, stock, shipments and refunds say.
 
 That purpose is the whole of it. The data is not used for advertising, profiling,
 enrichment, resale, model training or any secondary purpose, and it is not shared
@@ -89,17 +135,26 @@ screen of its own.
 
 **Question: how long is data kept, and what deletes it?**
 
-Full answer, with the period, the four deletion paths and the deletion schedule:
+Full answer, with the period, every deletion path and the deletion schedule:
 [`docs/DATA-RETENTION.md`](./DATA-RETENTION.md).
 
 In summary: a store session survives **180 days without use** and is then
 deleted. The period is a constant in code, `SESSION_RETENTION_DAYS` in
 [`src/sessions/retention.ts`](../src/sessions/retention.ts), not a sentence in a
-policy, and it cannot be raised from the environment. Deletion also happens
-immediately on three events: the merchant uninstalls the app, Shopify sends
-`shop/redact`, or the operator deletes the session during an incident. A record
-whose timestamp cannot be read counts as expired, so corrupting a timestamp
-cannot be used to keep a credential forever.
+policy, and it cannot be raised from the environment.
+
+**The deletion paths are enumerated once, and not here.** Section 3 of
+[`docs/DATA-RETENTION.md`](./DATA-RETENTION.md) holds the whole table — which
+event, what it deletes and when — and this dossier points at that table rather
+than keeping a second list beside it, because two lists of the same thing are two
+lists that can disagree. Deletion is immediate on every notice in it, and the
+daily sweep is what covers a store no notice ever arrives for. An operator may
+also delete a session by hand while containing an incident
+([`docs/INCIDENT-RESPONSE.md`](./INCIDENT-RESPONSE.md), section 4), which is a
+response step rather than a retention rule.
+
+A record whose timestamp cannot be read counts as expired, so corrupting a
+timestamp cannot be used to keep a credential forever.
 
 There is no buyer data with a retention period, because there is no buyer data.
 The behavior of the sweep — deleting exactly what expired and nothing else — is
@@ -219,12 +274,27 @@ the app, reviewed quarterly and removed the same working day a person stops
 needing it. The session encryption key exists only in the production environment
 and is never copied out; the session store is never copied off the host.
 
-Two things are logged and one is deliberately not. Every access this app makes to
-a store is recorded with **who or what** did it, **when**, **which store** and
-**what for** — the last one being the name of the query document, which is
+Two things are logged and one is deliberately not. **Every access originated by
+the embedded settings screen** — which is the surface a merchant and an operator
+actually use — is recorded with **who or what** did it, **when**, **which store**
+and **what for**, the last one being the name of the query document, which is
 enumerated in [`src/admin/documents.ts`](../src/admin/documents.ts) so the
-purpose is answerable without interpretation. Every interactive session on the
-production host is recorded by the host's own audit system. What is **never**
+purpose is answerable without interpretation. That screen is the only emitter of
+an access record ([`src/ui/embedded.ts`](../src/ui/embedded.ts)).
+
+**One access is not recorded, and it is declared here rather than left to be
+discovered.** The credential probe of the authorisation entry point sends the very
+same query, against the same store, on every signed launch that finds a stored
+session, and it writes no line. Its own docblock states the reason: *"it does not
+log. There is nothing here worth a line that would not also carry a shop domain
+into an operational log on every launch"*
+([`src/oauth/installEntry.ts`](../src/oauth/installEntry.ts)). What it reads is
+the same three fields as the recorded access — the store's own name, its permanent
+domain and the permissions that installation was granted — so an unrecorded probe
+widens nothing that is read, and none of the three is personal data of a buyer.
+
+Every interactive session on the production host is recorded by the host's own
+audit system. What is **never**
 written is the data that was accessed, along with the store token, the encryption
 key, the application secret, any signature digest and any part of a session
 token; the prohibition lives with the code that composes messages
@@ -249,7 +319,9 @@ signal was nothing.
 Containment comes before investigation: an exposed session is deleted first,
 which costs the merchant one redirect and no consent screen, because expiring a
 session early is deliberately cheap
-([`src/sessions/retention.ts`](../src/sessions/retention.ts)). Shopify and the
+([`src/sessions/retention.ts`](../src/sessions/retention.ts)) — unless that
+store's grant is narrower than the set the app now declares, in which case it does
+see the permission screen, which is the step it had pending anyway. Shopify and the
 affected merchants are notified **within 72 hours** of the app becoming aware,
 sooner where the merchant has to act, and a first partial notice on time is
 preferred to a complete one that is late. Every incident closes with a change in
@@ -272,16 +344,40 @@ from. Nothing below adds a claim that the seven sections do not already make.
 | Buyer email address | `read_customers` | The Factuarea backend | Delivering the issued invoice to the buyer |
 | Order contents, lines, taxes and refunds | `read_orders` | The Factuarea backend | These are the invoice. There is no invoice without them |
 
-**This app itself requests no field for its own use and stores none of them.** It
-requests the two permissions because a single Shopify application serves both
-authorization legs and both must request the same set; see section 1.
+**The five write permissions request no protected customer data field at all.**
+They are capabilities to write, and what is written with each one is an object of
+the merchant's own store:
+
+| Permission | What is written with it | Written by | Buyer personal data written or read |
+| --- | --- | --- | --- |
+| `write_products` | The product and its variants: title, price, identifiers | The Factuarea backend | None |
+| `write_inventory` | The available quantity of an item at an inventory location | The Factuarea backend | None |
+| `write_merchant_managed_fulfillment_orders` | The fulfilment order of a shipment the merchant serves from their own locations: that it was prepared and shipped, with its tracking | The Factuarea backend | None |
+| `write_third_party_fulfillment_orders` | The same fulfilment order when it is assigned to the locations of an external logistics operator | The Factuarea backend | None |
+| `write_orders` | One refund on the order, for a return the merchant has already accepted: amounts and lines | The Factuarea backend | None. The permission is write access to orders, and an order does carry the buyer's details; what the connector writes with it is the refund and nothing else |
+
+**None of the five is used to write or to read personal data about a buyer.** The
+last row states the uncomfortable half rather than hiding it: a write permission
+is a capability, so the honest claim is about what is done with it, not about what
+it would allow. What makes the claim checkable instead of rhetorical is that both
+sides are enumerated: everything **this app** can send is the one query
+inventoried in [`src/admin/documents.ts`](../src/admin/documents.ts), and what the
+**connector** sends is the enumerated set of mutations of its own deployment,
+whose purpose is the one written against each permission in section 1.
+
+**This app itself requests no field for its own use, stores none of them and
+writes nothing into any store.** It requests the seven permissions because a
+single Shopify application serves both authorization legs and both must request
+the same set; see section 1.
 
 ### How does the app minimize the data it collects?
 
 It stores four fields per store and no buyer data of any kind, and it makes
-exactly one Admin API call — for the store's own name. The field list is closed
-by the compiler, by the code that writes the record and by a build gate. See
-section 1.
+exactly one Admin API call — for the store's own name, its permanent domain and
+the identifiers of the permissions that installation granted, none of which is
+personal data of a buyer. The granted set is compared and discarded, never
+persisted. The field list is closed by the compiler, by the code that writes the
+record and by a build gate. See section 1.
 
 ### For what purpose is the data used, and is it used for anything else?
 
@@ -302,10 +398,10 @@ of any kind to buyers, so there is no marketing consent to track. See section 1.
 ### How long is data retained, and how is it deleted?
 
 Store sessions: 180 days without use, then deleted by a daily sweep, and deleted
-immediately when the merchant uninstalls or when `shop/redact` arrives. The
-period is a constant in code. Operational logs: 90 days, and they contain no
-buyer data. See section 2 and
-[`docs/DATA-RETENTION.md`](./DATA-RETENTION.md).
+immediately on each of the notices enumerated in section 3 of
+[`docs/DATA-RETENTION.md`](./DATA-RETENTION.md), which is the one list of them.
+The period is a constant in code. Operational logs: 90 days, and they contain no
+buyer data. See section 2.
 
 ### How does the app respond to the mandatory compliance webhooks?
 
@@ -333,9 +429,11 @@ everything Shopify sends. See sections 3 and 4.
 No team member can access buyer data through this app, because it holds none.
 Access to production is by named personal account with a personal key over SSH,
 held by the smallest group that can operate the app, reviewed quarterly and
-revoked the same working day it stops being needed. Every access the app makes to
-a store is logged with who, when, which store and what for; the accessed data
-itself is never logged. See section 6 and
+revoked the same working day it stops being needed. Every access originated by the
+embedded settings screen is logged with who, when, which store and what for; the
+one access that is not logged is the credential probe of the authorisation entry
+point, which sends the same query for the same three fields and is declared in
+section 6. The accessed data itself is never logged. See section 6 and
 [`docs/STAFF-ACCESS.md`](./STAFF-ACCESS.md).
 
 ### Are test and production environments separated?

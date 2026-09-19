@@ -56,6 +56,25 @@ import { guardComplianceWebhook, type WebhookHandler } from './webhooks/complian
  *     every screen response" means here, and it is the only form of it that is
  *     true.
  *
+ * ## The FIVE signed routes, and one guard in front of every one of them
+ *
+ * The webhook paths are mounted from a single list in `buildRoutes` below, and
+ * that loop is what makes "every signed route is guarded the same way" a property
+ * of this file rather than a habit: each entry gets the same method, the same raw
+ * body reader and the same `guardComplianceWebhook`, and there is no second way
+ * to reach a receiver. Three of the five are the mandatory compliance topics,
+ * whose exactly-401 is point 2 above; the other two — the uninstall notice and
+ * the scope-change notice — are APPLICATION LIFECYCLE topics, signed the same way
+ * by the same secret and therefore guarded the same way. `WEBHOOK_ROUTES`
+ * (`./contract/constants.js`) composes the five, while
+ * `COMPLIANCE_WEBHOOK_ROUTES` stays at the three the review probes: that list
+ * means "the review expects exactly 401 here", and widening it would change what
+ * the guarantee says rather than extend it.
+ *
+ * A sixth is a line in that list. What must never appear is a receiver mounted
+ * beside the loop with its own verification, its own body reader or its own
+ * status: it would be the one route nothing probes.
+ *
  * Node's own `http` server adds `Date` and `Connection` and nothing else. There
  * is no `Server` header and no `X-Powered-By`, because there is no framework
  * here to add one — which is also why adding one later would silently undo
@@ -83,12 +102,13 @@ export type EmbeddedScreenHandler = (
 	request: EmbeddedScreenRequest,
 ) => Promise<EmbeddedScreenResponse>;
 
-/** The four signed receivers, one per webhook path. */
+/** The five signed receivers, one per webhook path. */
 export interface WebhookReceivers {
 	readonly customersDataRequest: WebhookHandler;
 	readonly customersRedact: WebhookHandler;
 	readonly shopRedact: WebhookHandler;
 	readonly appUninstalled: WebhookHandler;
+	readonly appScopesUpdate: WebhookHandler;
 }
 
 /** Everything the router is handed. It builds nothing and reads no environment of its own. */
@@ -108,7 +128,7 @@ export interface ServerDependencies {
 	readonly oauthCallback: OAuthCallbackHandler;
 	/** Handler of {@link ROUTES.embeddedScreen}. */
 	readonly embeddedScreen: EmbeddedScreenHandler;
-	/** The four signed receivers. */
+	/** The five signed receivers. */
 	readonly webhookReceivers: WebhookReceivers;
 }
 
@@ -224,13 +244,23 @@ function buildRoutes(dependencies: ServerDependencies): ReadonlyMap<string, Rout
 		handle: async (request, target) => embeddedScreen({ url: target, headers: request.headers }),
 	});
 
+	// The five signed paths: the three mandatory compliance topics and the two
+	// application lifecycle notices. They are listed here and mounted by the loop
+	// below so that none of them can acquire a path of its own — see the header.
 	const receivers: ReadonlyArray<readonly [string, WebhookHandler]> = [
 		[ROUTES.customersDataRequest, webhookReceivers.customersDataRequest],
 		[ROUTES.customersRedact, webhookReceivers.customersRedact],
 		[ROUTES.shopRedact, webhookReceivers.shopRedact],
 		[ROUTES.appUninstalled, webhookReceivers.appUninstalled],
+		[ROUTES.appScopesUpdate, webhookReceivers.appScopesUpdate],
 	];
 
+	// One method, one reader, one guard, for every entry. The method is exact:
+	// anything other than POST on one of these paths is answered by `dispatch` with
+	// the 405 it answers for every other route, BEFORE the guard runs — a webhook
+	// path reached with the wrong verb is a manifest mistake, not a forged notice,
+	// and answering 401 to it would hide the mistake behind the status the review
+	// expects to see.
 	for (const [path, receiver] of receivers) {
 		routes.set(path, {
 			method: 'POST',

@@ -20,6 +20,19 @@
  * app has to answer to a data request, what the dossier has to defend, and what a
  * `customers/redact` notice has to delete. If a fifth field is genuinely needed,
  * all three move together.
+ *
+ * THE GRANTED SCOPES ARE NOT STORED HERE, AND THAT IS THE DECISION — not a
+ * consequence of one. Now that the app requests write permissions, the obvious
+ * next thought is to keep the set a store granted so the screen can render it
+ * without asking. It is the wrong thought, and this is the file where someone is
+ * going to have it, so the answer lives here: the grant is READ when it is needed
+ * — inside the one Admin query the app already makes per launch and per screen
+ * load, so it costs no extra round trip — and then discarded. Persisting it would
+ * buy nothing and cost a fifth field in a list the compiler declares closed
+ * (`STORE_SESSION_FIELD_COUNT` below), a red `check:no-buyer-pii` gate, a
+ * different answer to a buyer's data request, one more section for the Level 2
+ * dossier to defend, and one more thing a redaction notice has to erase. Zero
+ * round trips saved, five obligations added.
  */
 export const STORE_SESSION_FIELDS = [
 	'shopDomain',
@@ -134,4 +147,31 @@ export interface WebhookReceiverResponse {
 	readonly status: number;
 	readonly headers: Readonly<Record<string, string>>;
 	readonly body: string;
+}
+
+/**
+ * Whether a store's granted permissions cover what this app declares, and what is
+ * missing when they do not.
+ *
+ * It lives in this file, and not inside `src/security/grantCoverage.ts` where it
+ * is produced, because FOUR modules read it and none of them should have to
+ * import the other's internals to name the answer: the install probe
+ * (`src/oauth/installEntry.ts`) turns it into a redirect, the embedded screen
+ * (`src/ui/embedded.ts`) turns it into screen state, the renderer
+ * (`src/ui/render.ts`) turns it into the words a merchant reads, and the
+ * scope-change receiver (`src/webhooks/appScopesUpdate.ts`) turns it into a
+ * decision about whether the session survives. That is the rule this file states
+ * at the top — only types more than one module reads live here — and this one
+ * clears it four times over.
+ *
+ * `missing` is empty exactly when `covered` is true. It is kept rather than
+ * derived because the message a merchant sees names the specific permissions that
+ * are absent, and it arrives in the order the declared set enumerates them, so
+ * that two runs produce the same sentence.
+ */
+export interface GrantCoverage {
+	/** `true` when every declared permission is present in the grant. */
+	readonly covered: boolean;
+	/** The declared permissions absent from the grant, in declared order. */
+	readonly missing: readonly string[];
 }

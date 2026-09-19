@@ -9,6 +9,28 @@ They are written down for one reason: a package that passes every gate and has a
 undeclared hole is worse than one that names it, because the gates then read as
 coverage they do not have.
 
+**Reviewed when the permission set widened from two to seven**
+([`RE-AUTHORISATION.md`](RE-AUTHORISATION.md)), because the opposite failure is
+worse than the first one: a limitation that has stopped being true and stays
+written misdescribes the package while looking like diligence. The result of that
+review, stated rather than left to be inferred:
+
+| | What the widening changed |
+| --- | --- |
+| 1. The account link returns the merchant outside the admin | **Nothing.** The cause is a fixed redirect on the Factuarea side and it has no relation to permissions |
+| 2. Nothing here provisions where the app runs | **Nothing about what is missing**, and more weight on it. The re-authorisation path can only be walked end to end against a live public address, so until one exists it is exercised by this repository's harness and a development store and by nothing else |
+| 3. What happens to this app's token when the backend authorises the same store | **The reasoning, and it is rewritten below.** The limitation itself is unchanged and still unmeasured; the argument that made it harmless rested on this app's token being almost worthless, and five write permissions ended that |
+
+No limitation was removed, and none was added as a section of its own. Two things
+the widening did bring are recorded where they belong instead. A stolen token can
+now alter a store, which is not a gap in this package but a change in what an
+incident costs, and it is written in
+[`INCIDENT-RESPONSE.md`](INCIDENT-RESPONSE.md). And the re-authorisation path the
+widening needs made the authorisation entry point mint an install state without a
+Shopify signature, which makes a rate limit at the edge a prerequisite of the
+deployment — the second constraint under limitation 2, beside the hosting this
+repository already declares it does not ship.
+
 ---
 
 ## 1. The account link returns the merchant outside the Shopify admin
@@ -93,7 +115,15 @@ Section 1 of [`SUBMISSION.md`](SUBMISSION.md) lists the hosting alongside the ot
 manual steps for exactly that reason: so that it is a decision somebody took rather
 than a thing everybody assumed somebody else had.
 
-### One constraint the hosting has to respect
+**The widened permission set did not change what is missing here; it raised what
+it costs.** The re-authorisation path — a merchant sent to their store's
+permission screen, widening the grant and coming back to a screen that reads it
+again — needs a live public address at both ends. Without one it is exercised by
+this repository's own harness and, if somebody provides one, by a development
+store; the walk against the published app stays a human task with nothing here
+able to tick it. See [`RE-AUTHORISATION.md`](RE-AUTHORISATION.md).
+
+### Two constraints the hosting has to respect
 
 **One replica.** Two pieces of state live in process memory — the pending install
 states and the hot knowledge of which stores exist — and both are correct for a
@@ -103,6 +133,24 @@ experiences an install that failed for no reason. Both places say so in their ow
 docblocks. Running more than one replica means moving them, and the session store,
 to shared storage first — and it is the kind of thing that works in testing and
 fails under load, so it is written here rather than left to be found.
+
+**A rate limit in front of the process, and this repository does not contain
+one.** Since the re-authorisation link exists, `GET /auth?shop=<store>` mints a
+pending install state without a Shopify signature: the merchant composes that
+navigation, so Shopify never signs it
+([`../src/security/installState.ts`](../src/security/installState.ts)). The map of
+pending states is capped at ten thousand and a full map evicts its oldest entries
+instead of refusing, which is the right trade — refusing to mint would deny every
+install at once. The cost is measured and is stated rather than left to be
+discovered: **a sustained flood of roughly 167 unsigned arrivals a second — ten
+thousand inside a minute — evicts every legitimate pending state before a merchant
+can finish Shopify's consent screen, so nobody completes an install or a
+re-authorisation while it lasts.** It fails closed — no credential is stored
+without a check, and the merchant's repair is to open the app again — and the cap
+is not a rate limit: it bounds what one process holds and slows nobody down. The
+mitigation is a limit on the requests themselves, at the edge, and it belongs to
+whoever provisions the host. [`OPERATIONS.md`](OPERATIONS.md), section 2, is where
+an operator reads it as a prerequisite.
 
 ---
 
@@ -120,23 +168,38 @@ invalid credential.
 It has not been measured against a Shopify development store, and stating it as
 known would be inventing a fact.
 
-### Why it does not endanger anything
+### Why it does not endanger the invoicing
 
-The design absorbs both outcomes, and it does so by keeping this app's token
-almost worthless:
+The design absorbs both outcomes, and the three reasons below are unchanged by
+the widening. What **is** changed is the sentence that used to introduce them:
+this app's token was described as *almost worthless*, and with five write
+permissions attached to it that is no longer true and may not stay written. A
+token that can alter a store's catalogue, its stock, its fulfilment orders and
+its refunds is the most valuable thing this app holds, not the least, and what
+limits the damage now lives where it belongs —
+[`INCIDENT-RESPONSE.md`](INCIDENT-RESPONSE.md), sections 1 and 6 — rather than in
+an adjective.
 
-- **It is used for exactly one thing** — a single presentation query per screen
-  load, asking for the store's name. That is the whole of the query catalogue in
-  [`src/admin/documents.ts`](../src/admin/documents.ts).
+What is absorbed here is the loss of the token, which is a different question
+from its theft:
+
+- **This app uses it for exactly one thing** — a single query per screen load,
+  asking for the store's name, its permanent domain and the permissions the store
+  has granted. That is the whole of the query catalogue in
+  [`src/admin/documents.ts`](../src/admin/documents.ts), and the widening did not
+  add to it: this app requests the write permissions and exercises none of them.
 - **No invoice depends on it.** Invoicing runs on the credential the backend
   obtained through its own leg. If this app's token stopped working entirely,
-  invoicing would carry on unaffected.
+  invoicing would carry on unaffected — and so would publishing back into the
+  store, which runs on that same backend credential.
 - **A rejected credential is already a handled case.** The Admin client raises
   `CredentialRevoked` on a rejection
   ([`src/admin/graphqlClient.ts`](../src/admin/graphqlClient.ts)), and the install
   entry point treats that as "authorise again" — which is the same path that covers
-  a lost uninstall notice. The store is re-authorised, without a consent screen,
-  and the merchant sees a redirect.
+  a lost uninstall notice, and now also the path that covers a credential that
+  works but whose grant no longer covers what the app declares. The store is
+  re-authorised and the merchant sees a redirect; a consent screen appears only
+  when the grant is the thing that has to change.
 
 So the worst case is one extra redirect on one screen load, on a screen that
 already exists to be opened rarely.
@@ -146,7 +209,9 @@ already exists to be opened rarely.
 It is written down so that the answer is **adjust the design before submission**
 rather than discover it in production. Measure it on a development store during the
 pre-submission walk of [`SUBMISSION.md`](SUBMISSION.md) section 4: install, link an
-account, then reopen the app and confirm the screen still loads the store name.
+account, then reopen the app and confirm the screen still loads the store name —
+and, since the same query now carries it, that the permission block still reports
+a state instead of the notice that says it could not be read.
 
 ---
 

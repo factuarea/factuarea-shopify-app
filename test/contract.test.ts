@@ -9,6 +9,7 @@ import {
 	DEFAULT_ADMIN_API_VERSION,
 	REQUESTED_SCOPES,
 	ROUTES,
+	SCOPE_JUSTIFICATIONS,
 	SESSION_TOKEN_AUTHORIZATION_SCHEME,
 	SHOPIFY_HEADERS,
 	SHOPIFY_REQUEST_HEADERS,
@@ -54,9 +55,34 @@ test('the three compliance routes are the three mandatory topics and nothing els
 	]);
 });
 
-test('the webhook routes are the three compliance topics plus the uninstall notice', () => {
-	assert.deepEqual([...WEBHOOK_ROUTES], [...COMPLIANCE_WEBHOOK_ROUTES, ROUTES.appUninstalled]);
+test('the webhook routes are the three compliance topics plus the two lifecycle notices', () => {
+	assert.deepEqual(
+		[...WEBHOOK_ROUTES],
+		[...COMPLIANCE_WEBHOOK_ROUTES, ROUTES.appUninstalled, ROUTES.appScopesUpdate],
+	);
 	assert.deepEqual(Object.values(WEBHOOK_TOPICS).sort(), [...WEBHOOK_ROUTES].sort());
+});
+
+test('the scope-change notice is signed and routed, but is not a compliance endpoint', () => {
+	// It has to be in all three, because each one drives a different thing: the
+	// router serves the path, the topic map is what the manifest gate compares
+	// against `shopify.app.toml`, and the signed set is what the guard iterates.
+	assert.equal(ROUTES.appScopesUpdate, '/webhooks/app/scopes_update');
+	assert.equal(WEBHOOK_TOPICS['app/scopes_update'], ROUTES.appScopesUpdate);
+	assert.ok(
+		([...WEBHOOK_ROUTES] as string[]).includes(ROUTES.appScopesUpdate),
+		'the scope-change notice is signed, so it must go through the same guard as the other four',
+	);
+
+	// And it must NOT be in the compliance set. That list is the promise the
+	// submission makes about which endpoints answer exactly 401 to the review's
+	// deliberately wrong signature; adding a fourth would change what that
+	// promise covers without anyone deciding to.
+	assert.ok(
+		!([...COMPLIANCE_WEBHOOK_ROUTES] as string[]).includes(ROUTES.appScopesUpdate),
+		'the compliance set is the three topics the review probes, and it stays at three',
+	);
+	assert.equal(COMPLIANCE_WEBHOOK_ROUTES.length, 3);
 });
 
 test('no order topic is served by this app', () => {
@@ -66,9 +92,52 @@ test('no order topic is served by this app', () => {
 	}
 });
 
-test('the scopes requested here are exactly the two the backend adapter requests', () => {
-	assert.deepEqual([...REQUESTED_SCOPES], ['read_orders', 'read_customers']);
-	assert.ok(REQUESTED_SCOPES.every((scope) => scope.startsWith('read_')), 'no write scope may be requested');
+test('the scopes requested here are exactly the seven the backend adapter requests', () => {
+	// By name AND by order: this is the list that travels in the `scope` parameter
+	// of the authorisation URL, and the backend connector composes the same one
+	// from `ShopifyOAuthAdapter::REQUIRED_SCOPES`. Comparing them as sets would let
+	// two orderings through that Shopify presents differently.
+	assert.deepEqual(
+		[...REQUESTED_SCOPES],
+		[
+			'read_orders',
+			'read_customers',
+			'write_products',
+			'write_inventory',
+			'write_merchant_managed_fulfillment_orders',
+			'write_third_party_fulfillment_orders',
+			'write_orders',
+		],
+	);
+});
+
+test('every requested scope is justified, and no justification is an orphan', () => {
+	const justified = Object.keys(SCOPE_JUSTIFICATIONS);
+
+	// Both directions, because they fail for different reasons and a reader needs
+	// to know which one happened: a scope with no entry is a permission nobody can
+	// explain to the reviewer, and an entry with no scope is a document describing
+	// an app that no longer exists.
+	for (const scope of REQUESTED_SCOPES) {
+		assert.ok(
+			justified.includes(scope),
+			`${scope} is requested but has no written justification in SCOPE_JUSTIFICATIONS`,
+		);
+	}
+
+	for (const scope of justified) {
+		assert.ok(
+			([...REQUESTED_SCOPES] as string[]).includes(scope),
+			`${scope} is justified but no longer requested: the justification is an orphan`,
+		);
+	}
+
+	assert.equal(justified.length, REQUESTED_SCOPES.length);
+
+	for (const [scope, justification] of Object.entries(SCOPE_JUSTIFICATIONS)) {
+		assert.ok(justification.reason.length > 0, `${scope} has an empty reason`);
+		assert.ok(justification.exercisedBy.length > 0, `${scope} does not say who exercises it`);
+	}
 });
 
 test('the pinned API version matches the backend pin and its declared shape', () => {

@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { SHOPIFY_REQUEST_HEADERS } from '../src/contract/constants.js';
 import { CredentialRevoked } from '../src/contract/errors.js';
 import type { StoreSession } from '../src/contract/types.js';
-import { SHOP_SETTINGS_DOCUMENT, type ShopSettingsResult } from '../src/admin/documents.js';
+import { SHOP_AND_GRANT_DOCUMENT, type ShopAndGrantResult } from '../src/admin/documents.js';
 import {
 	ADMIN_REQUEST_TIMEOUT_MS,
 	AdminApiError,
@@ -72,17 +72,15 @@ function clientOver(transport: AdminFetch, timeoutMs?: number) {
 
 test('OUTCOME 1 — a correct answer returns the data of the query', async () => {
 	const calls: RecordedCall[] = [];
-	const client = clientOver(
-		transportAnswering(
-			200,
-			JSON.stringify({ data: { shop: { name: 'My Store', myshopifyDomain: 'mystore.myshopify.com' } } }),
-			calls,
-		),
-	);
+	const answer: ShopAndGrantResult = {
+		shop: { name: 'My Store', myshopifyDomain: 'mystore.myshopify.com' },
+		currentAppInstallation: { accessScopes: [{ handle: 'read_orders' }, { handle: 'write_products' }] },
+	};
+	const client = clientOver(transportAnswering(200, JSON.stringify({ data: answer }), calls));
 
-	const result = await client.query<ShopSettingsResult>(SESSION, SHOP_SETTINGS_DOCUMENT);
+	const result = await client.query<ShopAndGrantResult>(SESSION, SHOP_AND_GRANT_DOCUMENT);
 
-	assert.deepEqual(result, { shop: { name: 'My Store', myshopifyDomain: 'mystore.myshopify.com' } });
+	assert.deepEqual(result, answer);
 	assert.equal(calls.length, 1);
 });
 
@@ -90,7 +88,7 @@ test('the request is composed with the pinned version, the store credential and 
 	const calls: RecordedCall[] = [];
 	const client = clientOver(transportAnswering(200, JSON.stringify({ data: { shop: null } }), calls));
 
-	await client.query(SESSION, SHOP_SETTINGS_DOCUMENT, { first: 1 });
+	await client.query(SESSION, SHOP_AND_GRANT_DOCUMENT, { first: 1 });
 
 	const call = calls[0];
 	assert.ok(call !== undefined);
@@ -108,7 +106,7 @@ test('the request is composed with the pinned version, the store credential and 
 	assert.ok(!call.url.includes(DECRYPTED_TOKEN), 'the credential must never travel in the URL');
 	assert.ok(!call.init.body.includes(DECRYPTED_TOKEN), 'the credential must never travel in the body');
 
-	assert.deepEqual(JSON.parse(call.init.body), { query: SHOP_SETTINGS_DOCUMENT, variables: { first: 1 } });
+	assert.deepEqual(JSON.parse(call.init.body), { query: SHOP_AND_GRANT_DOCUMENT, variables: { first: 1 } });
 	assert.equal(call.init.signal.aborted, false, 'a live deadline is attached to every call');
 });
 
@@ -116,11 +114,11 @@ test('a query with no variables sends no variables key', async () => {
 	const calls: RecordedCall[] = [];
 	const client = clientOver(transportAnswering(200, JSON.stringify({ data: { shop: null } }), calls));
 
-	await client.query(SESSION, SHOP_SETTINGS_DOCUMENT);
+	await client.query(SESSION, SHOP_AND_GRANT_DOCUMENT);
 
 	const call = calls[0];
 	assert.ok(call !== undefined);
-	assert.deepEqual(JSON.parse(call.init.body), { query: SHOP_SETTINGS_DOCUMENT });
+	assert.deepEqual(JSON.parse(call.init.body), { query: SHOP_AND_GRANT_DOCUMENT });
 });
 
 test('OUTCOME 2 — HTTP 200 with errors in the body is a failure, not an empty store', async () => {
@@ -138,7 +136,7 @@ test('OUTCOME 2 — HTTP 200 with errors in the body is a failure, not an empty 
 		),
 	);
 
-	const error = await captureRejection(() => client.query(SESSION, SHOP_SETTINGS_DOCUMENT));
+	const error = await captureRejection(() => client.query(SESSION, SHOP_AND_GRANT_DOCUMENT));
 
 	assert.ok(error instanceof AdminGraphQLError);
 	assert.equal(error.code, 'admin_graphql_error');
@@ -154,7 +152,7 @@ test('errors alongside partial data are still a failure', async () => {
 		transportAnswering(200, JSON.stringify({ errors: [{ message: 'Access denied for field' }], data: { shop: {} } }), []),
 	);
 
-	const error = await captureRejection(() => client.query(SESSION, SHOP_SETTINGS_DOCUMENT));
+	const error = await captureRejection(() => client.query(SESSION, SHOP_AND_GRANT_DOCUMENT));
 
 	assert.ok(error instanceof AdminGraphQLError);
 });
@@ -166,7 +164,7 @@ test('OUTCOME 3 — an authorisation rejection is the typed revoked-credential s
 	for (const status of [401, 403]) {
 		const client = clientOver(transportAnswering(status, '{"errors":[{"message":"Invalid API key or access token"}]}', []));
 
-		const error = await captureRejection(() => client.query(SESSION, SHOP_SETTINGS_DOCUMENT));
+		const error = await captureRejection(() => client.query(SESSION, SHOP_AND_GRANT_DOCUMENT));
 
 		assert.ok(error instanceof CredentialRevoked, `HTTP ${status} must produce CredentialRevoked`);
 		assert.equal(error.code, 'credential_revoked');
@@ -187,7 +185,7 @@ test('OUTCOME 4 — a request that outlives its deadline fails as a timeout', as
 
 	const client = clientOver(hanging, 20);
 
-	const error = await captureRejection(() => client.query(SESSION, SHOP_SETTINGS_DOCUMENT));
+	const error = await captureRejection(() => client.query(SESSION, SHOP_AND_GRANT_DOCUMENT));
 
 	assert.ok(error instanceof AdminRequestTimedOut);
 	assert.equal(error.code, 'admin_timed_out');
@@ -212,7 +210,7 @@ test('the four outcomes are distinguishable, and none of them is an untyped Erro
 	const seen: string[] = [];
 
 	for (const answer of answers) {
-		const error = await captureRejection(() => clientOver(answer.transport).query(SESSION, SHOP_SETTINGS_DOCUMENT));
+		const error = await captureRejection(() => clientOver(answer.transport).query(SESSION, SHOP_AND_GRANT_DOCUMENT));
 
 		assert.ok(
 			error instanceof AdminApiError || error instanceof CredentialRevoked,
@@ -229,7 +227,7 @@ test('the four outcomes are distinguishable, and none of them is an untyped Erro
 test('an unexpected status is reported with the status, not swallowed', async () => {
 	const client = clientOver(transportAnswering(429, '', []));
 
-	const error = await captureRejection(() => client.query(SESSION, SHOP_SETTINGS_DOCUMENT));
+	const error = await captureRejection(() => client.query(SESSION, SHOP_AND_GRANT_DOCUMENT));
 
 	assert.ok(error instanceof AdminHttpError);
 	assert.equal(error.status, 429);
@@ -247,7 +245,7 @@ test('an answer that is not a GraphQL result is a transport failure, never a sil
 	];
 
 	for (const answer of cases) {
-		const error = await captureRejection(() => clientOver(transportAnswering(200, answer.body, [])).query(SESSION, SHOP_SETTINGS_DOCUMENT));
+		const error = await captureRejection(() => clientOver(transportAnswering(200, answer.body, [])).query(SESSION, SHOP_AND_GRANT_DOCUMENT));
 
 		assert.ok(error instanceof AdminTransportError, `body ${answer.body} must not pass as a result`);
 		assert.match(error.message, answer.hint);
@@ -257,7 +255,7 @@ test('an answer that is not a GraphQL result is a transport failure, never a sil
 test('a transport that fails before answering is not misreported as a timeout', async () => {
 	const refusing: AdminFetch = () => Promise.reject(new Error('getaddrinfo ENOTFOUND mystore.myshopify.com'));
 
-	const error = await captureRejection(() => clientOver(refusing).query(SESSION, SHOP_SETTINGS_DOCUMENT));
+	const error = await captureRejection(() => clientOver(refusing).query(SESSION, SHOP_AND_GRANT_DOCUMENT));
 
 	assert.ok(error instanceof AdminTransportError);
 	assert.equal(error.code, 'admin_transport_failed');
@@ -276,7 +274,7 @@ test('no failure message ever carries the access token', async () => {
 	];
 
 	for (const transport of transports) {
-		const error = await captureRejection(() => clientOver(transport).query(SESSION, SHOP_SETTINGS_DOCUMENT));
+		const error = await captureRejection(() => clientOver(transport).query(SESSION, SHOP_AND_GRANT_DOCUMENT));
 
 		assert.ok(!error.message.includes(DECRYPTED_TOKEN), 'the decrypted token must never reach a message');
 		assert.ok(!error.message.includes(SESSION.encryptedAccessToken), 'the stored ciphertext must not either');

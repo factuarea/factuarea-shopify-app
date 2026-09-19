@@ -45,11 +45,13 @@ import type { IncomingMessage } from 'node:http';
 /**
  * Largest webhook body this app will read, in bytes.
  *
- * 1 MiB, and the margin is enormous on purpose. The only four notices this app
- * receives are the three compliance topics and the uninstall notice
- * (`WEBHOOK_ROUTES` in `../contract/constants.js`); all four are a few hundred
- * bytes of identifiers. Order payloads, which are the large ones, are delivered
- * to the Factuarea backend and never here.
+ * 1 MiB, and the margin is enormous on purpose. The only five notices this app
+ * receives are the three compliance topics, the uninstall notice and the
+ * scope-change notice (`WEBHOOK_ROUTES` in `../contract/constants.js`) — the fifth
+ * arrived with the write permissions and passes through this same reader, like the
+ * other four. All five are a few hundred bytes of identifiers: the largest, the
+ * scope change, carries two permission lists of seven names. Order payloads, which
+ * are the large ones, are delivered to the Factuarea backend and never here.
  *
  * The limit exists because an unbounded reader turns one unauthenticated
  * request into as much resident memory as the sender cares to spend, and the

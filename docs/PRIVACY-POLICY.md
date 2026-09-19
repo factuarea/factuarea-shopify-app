@@ -3,7 +3,7 @@
 **Factuarea for Shopify** — the app that connects a Shopify store to Factuarea so
 the merchant's orders become legally valid invoices.
 
-Last updated: 3 September 2026.
+Last updated: 19 September 2026.
 
 ## In one paragraph
 
@@ -30,7 +30,7 @@ Two audiences, and the difference matters:
 | What | Why |
 | --- | --- |
 | The store domain, in the form `<store>.myshopify.com` | It identifies the store |
-| The store's Shopify access token, encrypted | It lets the settings screen show which store it is displaying |
+| The store's Shopify access token, encrypted | It lets the app ask Shopify for the three things the settings screen needs: the store's name, its permanent domain and which permissions the store has granted |
 | The date and time the store installed the app | Support and audit |
 | The date and time the session was last used | It decides when the record is deleted |
 
@@ -45,14 +45,41 @@ admin provides on each request.
 
 ## Permissions the app requests
 
-When a merchant installs the app, Shopify asks them to grant two read
-permissions: access to the store's **orders** and to its **customers**. No write
-permission of any kind is requested.
+When a merchant installs the app, Shopify asks them to grant **seven
+permissions**: reading the store's **orders** and its **customers**, and writing
+its **products**, its **inventory**, the **fulfilment orders** of the shipments
+the merchant serves from their own locations, the **fulfilment orders** assigned
+to an external logistics operator, and its **orders** — the last one so that the
+refund of a return the merchant has accepted can be recorded on the order it
+belongs to.
 
-The app itself does not use them. They are requested because a single Shopify
-application serves both this app and the connection to Factuarea, and both must
-request the same permissions — otherwise the merchant would be asked to consent
-twice. They are used by Factuarea to build the invoice.
+**Who uses them: not this app.** A single Shopify application serves both this app
+and the connection to Factuarea, and both must request the same permissions —
+otherwise the merchant would be asked to consent twice. Factuarea, the invoicing
+service the merchant already uses, is what exercises them: the two read
+permissions to build the invoice, and the five write permissions to publish back
+into the store what the merchant's own Factuarea account says — the catalogue and
+its prices, the available stock, that an order was prepared and shipped and with
+which tracking, and the refund of an accepted return.
+
+**What granting a write permission means, said plainly.** A permission is a
+capability, so a merchant who grants one is granting the ability to write, and not
+only the uses listed above; a policy that claimed otherwise would be claiming
+something about Shopify's permissions that is not true. What this policy does
+state is what is done with them, which the app's own source is written to make
+checkable rather than a matter of belief: **this app sends no change of any kind
+to any store.** The only thing it ever asks Shopify for is the store's name, its
+domain and the list of permissions the store granted.
+
+**Merchants who installed the app before the change.** The set of permissions grew
+when Factuarea started publishing back into the store, and Shopify does not widen
+an existing consent on its own. A store installed before that change is therefore
+asked to authorise again, on Shopify's own permission screen. The asking happens
+on the app's settings screen, which says which permissions are missing, what is
+not being published because of each one, and offers the action that opens that
+permission screen; a launch that reaches the app's authorisation entry point
+instead is sent to the same permission screen directly. Until the store
+authorises again, nothing is published into it.
 
 ## Buyer data
 
@@ -70,7 +97,8 @@ Three things follow, and they are the whole of it:
 - **It is not used for anything else.** No advertising, no profiling, no
   enrichment, no resale to anyone, and no use for training any model.
 - **This app never touches it.** It does not receive order notifications, does
-  not read orders or customers, and stores nothing about buyers.
+  not read orders or customers, writes nothing into the store, and stores nothing
+  about buyers.
 
 Issuing an invoice in Spain also involves reporting it to the Spanish tax
 authority (AEAT) under the VeriFactu regime. That is a legal obligation of the
@@ -79,10 +107,11 @@ merchant, not a commercial transfer of data.
 ## How long data is kept
 
 A store's session is deleted after **180 days without use**, and immediately when
-the merchant uninstalls the app or when Shopify asks for the store's data to be
-erased. Operational logs, which contain no buyer data, are kept for 90 days. The
-full policy, including who performs each deletion and how often, is in
-[`docs/DATA-RETENTION.md`](./DATA-RETENTION.md).
+the merchant uninstalls the app, when Shopify asks for the store's data to be
+erased, or when Shopify reports that the store's permissions no longer cover what
+the app asks for. Operational logs, which contain no buyer data, are kept for 90
+days. The full policy — every deletion path, who performs it and how often — is in
+[`docs/DATA-RETENTION.md`](./DATA-RETENTION.md), which is the one list of them.
 
 Invoices already issued are kept by Factuarea for as long as the merchant is
 required by Spanish tax and accounting law to preserve them. Deleting an issued

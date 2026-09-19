@@ -1,10 +1,11 @@
 import type { AppConfig } from '../config/env.js';
 import type { AdminGraphQLClient } from '../admin/graphqlClient.js';
-import { SHOP_SETTINGS_DOCUMENT, type ShopSettingsResult } from '../admin/documents.js';
+import { SHOP_AND_GRANT_DOCUMENT, type ShopAndGrantResult } from '../admin/documents.js';
 import { ROUTES, STATUS } from '../contract/constants.js';
 import { CredentialRevoked, ShopDomainRejected } from '../contract/errors.js';
-import type { StoreSession } from '../contract/types.js';
+import type { SignatureVerificationResult, StoreSession } from '../contract/types.js';
 import { verifyBrowserRequestSignature } from '../security/browserRequestSignature.js';
+import { coverageOf } from '../security/grantCoverage.js';
 import { issueInstallState, type Clock } from '../security/installState.js';
 import { normalizeShopDomain } from '../security/shopDomain.js';
 import { TokenCipherError } from '../sessions/encryption.js';
@@ -32,8 +33,11 @@ import { buildAuthorizeUrl } from './authorizeUrl.js';
  * Concretely, and so that a future edit has to argue with a sentence rather than
  * with an absence: this handler returns either a redirect or a rejection with an
  * EMPTY BODY. It never returns HTML. `test/installEntry.test.ts` asserts that on
- * all four paths the review walks, which is what makes the guarantee something
- * that can break a build instead of something somebody remembers.
+ * EVERY path the review walks — including the two the write-permission extension
+ * added, the short grant and the merchant-initiated arrival — which is what makes
+ * the guarantee something that can break a build instead of something somebody
+ * remembers. The merchant-initiated path does not weaken that guarantee, it leans
+ * on it: its whole content is a redirect to Shopify's permission screen.
  *
  * The merchant's Factuarea account is linked LATER, from the embedded screen,
  * after the store is authorised (`src/ui/linkAccount.ts`, `design.md` D2). That
@@ -43,15 +47,59 @@ import { buildAuthorizeUrl } from './authorizeUrl.js';
  *
  * ## Order of the checks, and why it is this one
  *
- *   1. SIGNATURE, over the decoded query, before anything is read out of it.
- *      A launch is a public URL anybody can call with any parameters they like;
- *      until the signature holds, `shop` is a claim and not a fact.
- *   2. SHOP DOMAIN, normalised and required to be a permanent Shopify domain.
- *      Rejected rather than repaired: reshaping it would authorise against a
- *      store that is not the merchant's, and that failure is invisible because
- *      the authorisation succeeds.
+ *   1. SIGNATURE, over the decoded query, before anything is read out of it, and
+ *      it sorts the arrival into THREE cases rather than two — see below. Until
+ *      it holds, `shop` is a claim and not a fact.
+ *   2. SHOP DOMAIN, normalised and required to be a permanent Shopify domain, on
+ *      both of the cases that get that far. Rejected rather than repaired:
+ *      reshaping it would authorise against a store that is not the merchant's,
+ *      and that failure is invisible because the authorisation succeeds.
  *   3. STORED SESSION, and only now is any state of this app touched. A request
- *      that fails either check above leaves the session store exactly as it was.
+ *      that fails either check above leaves the session store exactly as it was —
+ *      and so does a merchant-initiated arrival, which never reaches this step.
+ *
+ *
+ * ## Three kinds of arrival, sorted by the signature outcome alone
+ *
+ * The check is the same one it always was; what changed on 2026-09-19 is that its
+ * answer is read as three cases instead of two (`design.md` D11, correction
+ * D-E127.7). The three are told apart by the outcome
+ * `verifyBrowserRequestSignature` already returns, and nothing here recomputes,
+ * re-parses or second-guesses that verification.
+ *
+ *   - VALID — a launch from the Shopify admin. Everything below applies: the
+ *     record is read, the credential is probed and the answer is decided from what
+ *     the probe proved.
+ *   - PRESENT AND NOT VERIFYING (`invalid`, `unreadable`) — a launch somebody
+ *     edited. Rejected, empty body, no side effect, exactly as it always was. A
+ *     well-formed `shop` inside it is not a mitigating circumstance: naming a real
+ *     store the signer never named is precisely the attack.
+ *   - ABSENT — a MERCHANT-INITIATED arrival. The re-authorisation link on the
+ *     settings screen (`src/ui/reauthorise.ts`) and the revoked-credential
+ *     redirect of the embedded screen (`src/ui/embedded.ts`) are composed by this
+ *     app and pressed by the merchant, so Shopify never signs them. Until this
+ *     correction both ended here in a 400, which made the re-authorisation story
+ *     the extension exists for unreachable.
+ *
+ * WHY THE UNSIGNED PATH IS HARMLESS, written out because "accepts an unsigned
+ * request" reads like a hole and this one is not. An unsigned `shop` is an
+ * assertion, and the only thing done with it is the one act that is safe to
+ * perform on an assertion: the browser is sent to THAT store's own permission
+ * screen, which nobody reaches without an administrator session in that store.
+ * Nothing is read from the session record, nothing is written to it, no request is
+ * made to Shopify, and no parameter of the arriving query travels onwards — the
+ * destination is composed from the application identifier, the declared set, the
+ * registered return address and a freshly minted state, and from nothing else. The
+ * guarantee that a request failing the checks leaves the record exactly as it was
+ * is therefore untouched, because this path does not go near the record. And the
+ * return leg is unchanged: `./callback.ts` still demands a VALID signature and
+ * spends a single-use state before one credential is stored, so an unsigned
+ * arrival can start an authorisation and can never finish one.
+ *
+ * *Rejected*: signing the link with a scheme of this app's own — a second
+ * signature scheme, with its own clock and its own secret, to protect a redirect
+ * that needs no protection; and forwarding the signed query the settings screen
+ * was loaded with, which ties the link to a freshness this app does not control.
  *
  * A rejection is {@link STATUS.installEntryRejected} — 400, and deliberately not
  * 401. There is nothing to authenticate at this path: a launch whose signature
@@ -90,10 +138,11 @@ import { buildAuthorizeUrl } from './authorizeUrl.js';
  * simulate (`design.md` D10).
  *
  *
- * ## Three outcomes of the probe, not two
+ * ## Four outcomes of the probe, not three
  *
  * The revalidation distinguishes "the credential is dead" from "Shopify did not
- * answer", and the two are handled differently on purpose:
+ * answer" from "the credential is alive and was never granted enough", and the
+ * three are handled differently on purpose:
  *
  *   - REVOKED — {@link CredentialRevoked} (Shopify refused the token) or
  *     {@link TokenCipherError} (this app cannot decrypt what it stored, which is
@@ -101,13 +150,24 @@ import { buildAuthorizeUrl } from './authorizeUrl.js';
  *     credential is unusable and the only repair is a fresh authorisation, so
  *     both authorise. That is what makes a key rotation self-healing: every store
  *     costs one silent redirect on its next launch and nothing has to be migrated.
- *   - UNPROVEN — a timeout, a transport failure, an HTTP error, a GraphQL error.
- *     None of these is evidence that the credential is dead, and treating them as
+ *   - INSUFFICIENT GRANT — the query answered, so the token is alive, and the
+ *     permissions it answered with do not cover what this app declares
+ *     (`src/security/grantCoverage.ts`). It is treated EXACTLY like a revocation,
+ *     and it has to be: a store installed before the write permissions were
+ *     requested passes a liveness probe forever — this very document works
+ *     perfectly with a read-only token — so without this outcome the widened set
+ *     would never reach one single installed store, and the outbound lane the
+ *     merchant believes is running would stay silent with nothing on any screen
+ *     able to say why (`design.md` D5). This is the piece the extension turns on.
+ *   - UNPROVEN — a timeout, a transport failure, an HTTP error, a GraphQL error,
+ *     or an answer whose shape this app cannot read. None of these is evidence
+ *     that the credential is dead OR that the grant is short, and treating them as
  *     if they were would push every merchant through a consent redirect for the
- *     duration of a Shopify incident that has nothing to do with them. The
+ *     duration of a Shopify incident that has nothing to do with them — turning a
+ *     transient fault into a consent the merchant never asked to give. The
  *     merchant goes to the embedded screen, which is the surface that can show a
  *     transient failure with a next step; an authorisation loop cannot.
- *   - HOLDS — the screen is served.
+ *   - HOLDS — alive AND sufficient. The screen is served.
  *
  *
  * ## What this handler does NOT do
@@ -180,8 +240,64 @@ export interface InstallEntryDependencies {
 /** The handler: a pure function of one request. */
 export type InstallEntryHandler = (request: InstallEntryRequest) => Promise<InstallEntryResponse>;
 
-/** What one presentation query proved about a stored credential. */
-type CredentialProbe = 'holds' | 'revoked' | 'unproven';
+/**
+ * What one presentation query proved about a stored credential.
+ *
+ * FOUR values and not a boolean with a flag beside it, which is the whole reason
+ * the fourth one was added to the type rather than checked next to the call
+ * (`design.md` D5): a new member makes the compiler point at every place that
+ * decides something from this, and {@link servesTheScreen} below is the only such
+ * place. A boolean `grantIsShort` added alongside would have been the kind of
+ * thing that gets read on one path and forgotten on the other.
+ */
+type CredentialProbe = 'holds' | 'revoked' | 'unproven' | 'insufficient-grant';
+
+/**
+ * What kind of arrival this is, decided from the signature outcome and from
+ * nothing else.
+ *
+ * The verification itself is not reimplemented here, and must not be: this maps
+ * the four outcomes `verifyBrowserRequestSignature` already distinguishes onto the
+ * three behaviours the handler has. Written as a total switch so that a fifth
+ * outcome added to `SignatureVerificationResult` fails to compile here instead of
+ * falling into whichever branch happened to be last.
+ */
+type Arrival = 'shopify-launch' | 'merchant-initiated' | 'tampered';
+
+function classifyArrival(outcome: SignatureVerificationResult['outcome']): Arrival {
+	switch (outcome) {
+		case 'valid':
+			return 'shopify-launch';
+		// No signature at all: the merchant pressed a link this app composed, which
+		// Shopify never saw and therefore never signed.
+		case 'absent':
+			return 'merchant-initiated';
+		// A signature IS there and does not verify: `invalid` is a digest that does
+		// not match the message, `unreadable` is a value that is not a digest. Both
+		// are a launch somebody edited, and both are rejected.
+		case 'invalid':
+		case 'unreadable':
+			return 'tampered';
+	}
+}
+
+/**
+ * Whether what the probe proved is enough to serve the embedded screen.
+ *
+ * The one place the four outcomes turn into a decision, and a total switch rather
+ * than a comparison against the two that authorise: `probe !== 'revoked'` is how
+ * the short grant would have been let through on the day it was added to the type.
+ */
+function servesTheScreen(probe: CredentialProbe): boolean {
+	switch (probe) {
+		case 'holds':
+		case 'unproven':
+			return true;
+		case 'revoked':
+		case 'insufficient-grant':
+			return false;
+	}
+}
 
 /** A rejection: no redirect, no body, and no side effect of any kind. */
 const REJECTED: InstallEntryResponse = Object.freeze({
@@ -212,16 +328,29 @@ export function createInstallEntryHandler(dependencies: InstallEntryDependencies
 	 * Run the presentation query against a stored session and report what it
 	 * proved.
 	 *
-	 * The query is {@link SHOP_SETTINGS_DOCUMENT}: the cheapest document that
-	 * still needs a valid token. One that read nothing would not prove the token
-	 * works; one that read more would cost the merchant data this app has no
-	 * business holding.
+	 * The query is {@link SHOP_AND_GRANT_DOCUMENT}: the cheapest document that
+	 * still needs a valid token, and — since the extension — the one that also
+	 * carries what the store granted. One that read nothing would not prove the
+	 * token works; one that read more would cost the merchant data this app has no
+	 * business holding. It stays ONE round trip: the answer proves the credential
+	 * and answers the grant question in the same breath (`design.md` D3).
+	 *
+	 * READING THE ANSWER HAPPENS INSIDE THE GUARD, on purpose. A field renamed in a
+	 * future API version, a null where a list was promised, a shape this app does
+	 * not recognise: none of those is evidence that the store granted too little,
+	 * and none of them may become a 500 on the one path that must never serve one.
+	 * They land in the catch and come out as `unproven`, which is what they are.
+	 *
+	 * The granted set is compared and DISCARDED. It is never returned, never
+	 * logged and never persisted: the record per store is four fields and stays
+	 * four (`design.md` D12).
 	 */
 	async function probe(session: StoreSession): Promise<CredentialProbe> {
 		try {
-			await adminClient.query<ShopSettingsResult>(session, SHOP_SETTINGS_DOCUMENT);
+			const answer = await adminClient.query<ShopAndGrantResult>(session, SHOP_AND_GRANT_DOCUMENT);
+			const granted = answer.currentAppInstallation.accessScopes.map((scope) => scope.handle);
 
-			return 'holds';
+			return coverageOf(granted).covered ? 'holds' : 'insufficient-grant';
 		} catch (cause) {
 			if (cause instanceof CredentialRevoked || cause instanceof TokenCipherError) {
 				return 'revoked';
@@ -249,7 +378,9 @@ export function createInstallEntryHandler(dependencies: InstallEntryDependencies
 		// parameter itself.
 		const query = Object.fromEntries(target.searchParams);
 
-		if (verifyBrowserRequestSignature(query, config.shopifyClientSecret).outcome !== 'valid') {
+		const arrival = classifyArrival(verifyBrowserRequestSignature(query, config.shopifyClientSecret).outcome);
+
+		if (arrival === 'tampered') {
 			return REJECTED;
 		}
 
@@ -265,12 +396,23 @@ export function createInstallEntryHandler(dependencies: InstallEntryDependencies
 			throw cause;
 		}
 
+		if (arrival === 'merchant-initiated') {
+			// The merchant pressed a link this app composed, so nothing here is
+			// Shopify's word for anything. The store record is not read and not
+			// written, no query is sent, and the browser is sent to the permission
+			// screen of the store the claim names — which is the only act that is
+			// harmless to perform on a claim, and the one the merchant was asking
+			// for by pressing. See "Three kinds of arrival" above.
+			return redirectTo(buildAuthorizeUrl(shop, issueInstallState(shop, now), config));
+		}
+
 		const session = await sessionStore.get(shop);
 
-		if (session !== null && (await probe(session)) !== 'revoked') {
-			// The store is authorised and its credential was not refused, so the
-			// merchant belongs on the screen rather than in front of a consent
-			// dialogue they already answered.
+		if (session !== null && servesTheScreen(await probe(session))) {
+			// The store is authorised, its credential was not refused and its grant
+			// covers what this app declares — or could not be established at all —
+			// so the merchant belongs on the screen rather than in front of a
+			// consent dialogue they already answered.
 			//
 			// The query travels on VERBATIM — `target.search`, not a re-serialised
 			// copy — for two reasons. It is the signed material, so forwarding it
