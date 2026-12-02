@@ -67,12 +67,16 @@ pair, and **two** callback URLs registered on it:
 | Install | This app | `<APP_URL>/auth/callback` | The token this app uses for one presentation query — the store's name, its permanent domain, and which permissions the store has granted |
 | Credential | The Factuarea backend | `<FACTUAREA_BASE_URL>/oauth/callback/shopify` | The credential that issues invoices and publishes back into the store |
 
-Both request the **same** seven permissions, in the same order —
+Both draw on the **same** seven permissions, in the same order —
 `read_orders`, `read_customers`, `write_products`, `write_inventory`,
 `write_merchant_managed_fulfillment_orders`,
-`write_third_party_fulfillment_orders` and `write_orders` — so the second leg does
-not show the merchant a second consent screen: they see a redirect, not a second
-decision.
+`write_third_party_fulfillment_orders` and `write_orders`. This app's leg asks for
+all seven. The backend's leg asks for the part of that set that the merchant's
+Factuarea account uses — the two reads for an account that only invoices the
+store's orders, plus the write permissions of the ERP modules the account has —
+and never for anything outside it. Either way the second leg asks Shopify for
+nothing new, so it does not show the merchant a second consent screen: they see a
+redirect, not a second decision.
 
 **The five write permissions are exercised by the backend, never by this app.**
 This app obtains the token and serves the screen; it mutates nothing in a store.

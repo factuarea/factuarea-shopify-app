@@ -44,7 +44,7 @@ of, and five to **publish** back into your store.
 | `read_orders` | Orders, lines, taxes and refunds — the material an invoice is made of |
 | `read_customers` | The buyer's name, billing address and tax identifier, which a legal invoice requires and which Shopify returns empty without this permission |
 | `write_products` | Publishing your catalogue and its prices into this store, so that what you sell and what it costs are kept in step with Factuarea |
-| `write_inventory` | Publishing your available stock into this store |
+| `write_inventory` | Publishing your available stock into this store, and listing this store's locations so that each of your warehouses can be matched to one |
 | `write_merchant_managed_fulfillment_orders` | For **the orders you serve yourself**, from your own locations: publishing the preparation and the shipment, with its tracking, into the order in this store |
 | `write_third_party_fulfillment_orders` | The same, for **the orders an external logistics operator serves** from their locations. It is a separate permission because Shopify treats those two cases as different things, and a store that only ever ships one way still grants both |
 | `write_orders` | Publishing the refund of a return you have accepted into the order in this store |

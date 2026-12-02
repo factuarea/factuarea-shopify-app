@@ -135,7 +135,8 @@ const MISSING_PERMISSION_CONSEQUENCES = {
 	read_customers:
 		'The billing details of your buyers are not being read, so an invoice cannot carry the name, the address and the tax identifier it has to show.',
 	write_products: 'Your catalogue and its prices are not being published into this store.',
-	write_inventory: 'Your available stock is not being published into this store.',
+	write_inventory:
+		'Your available stock is not being published into this store, and the locations of this store cannot be listed to match each of your warehouses to one.',
 	write_merchant_managed_fulfillment_orders:
 		'For the orders you serve from your own locations, the preparation and the shipment with its tracking are not being published into the order in this store.',
 	write_third_party_fulfillment_orders:

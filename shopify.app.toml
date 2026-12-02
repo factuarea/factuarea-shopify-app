@@ -76,10 +76,14 @@ embedded = true
 # the reviewer. The five write permissions are exercised by the Factuarea backend
 # connector with the token this app obtains; this app mutates nothing in the store.
 #
-# BREAKING for every store already installed: Shopify does not re-consent on its
-# own, so each one keeps the grant it authorised with until its merchant authorises
-# again. Until then the app sends it back to the permission screen and the outbound
-# lane stays inert for that store, on purpose and visibly.
+# BREAKING for every store already installed: each one keeps the grant it
+# authorised with until its merchant approves the wider set, either at the approval
+# prompt Shopify shows when they next open the app (this is a managed installation)
+# or through the app's own re-authorisation link. Until then the app sends the
+# store back to the permission screen and the outbound lane stays inert for it, on
+# purpose and visibly. A new set only reaches Shopify when this file is deployed
+# (`shopify app deploy`); editing it here changes nothing for any store in
+# production.
 scopes = "read_orders,read_customers,write_products,write_inventory,write_merchant_managed_fulfillment_orders,write_third_party_fulfillment_orders,write_orders"
 
 # Tokens are obtained through the app's own authorisation leg, not granted at

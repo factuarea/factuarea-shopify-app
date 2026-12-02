@@ -32,7 +32,7 @@ without it.
 | `read_orders` | already granted | Orders, lines, taxes and refunds reach Factuarea — the material an invoice is made of |
 | `read_customers` | already granted | The buyer's name, billing address and tax identifier, which a complete invoice has to show |
 | `write_products` | **new** | The catalogue and its prices are published into the store |
-| `write_inventory` | **new** | The available stock is published into the store |
+| `write_inventory` | **new** | The available stock is published into the store, and the store's locations can be listed so that each warehouse is matched to one |
 | `write_merchant_managed_fulfillment_orders` | **new** | For the orders the merchant serves from their own locations, the preparation and the shipment with its tracking are published into the order in the store |
 | `write_third_party_fulfillment_orders` | **new** | The same, for the orders an external logistics operator serves from their locations |
 | `write_orders` | **new** | The refund of a return the merchant has accepted is published into the order in the store |
@@ -63,26 +63,36 @@ set itself in [`../src/contract/constants.ts`](../src/contract/constants.ts)
 permission without a written justification, or a justification left behind for a
 permission no longer requested, fails a gate of this repository.
 
-### Two permissions deliberately not requested
+### Three permissions deliberately not requested
 
 - `write_assigned_fulfillment_orders` — the permission of apps that **are** the
   fulfilment service assigned to a fulfilment order. Factuarea is not one.
 - `read_products` — writing products already carries the read the catalogue push
   needs. Asking for it separately would be asking for more than is used, which
   delays a public app's review and frightens the merchant on the install screen.
+- `read_locations` — Factuarea lists the store's locations so the merchant can
+  match each warehouse to one, and `write_inventory` already carries that read.
+  The backend adapter documents it that way after reading Shopify's
+  documentation; it has not been observed against a real store.
 
-## 2. Every installed store is affected, and Shopify does not re-consent one by itself
+## 2. Every installed store is affected, and only its merchant can widen its grant
 
 **Every store that installed the app before the widening is affected**, without
 exception. Its grant is the two read permissions it accepted at the time, and it
-stays that way.
+stays that way until its merchant approves more.
 
-Nothing widens it on the merchant's behalf. Not publishing the new manifest, not
-deploying this package, not a new app version, not a webhook, not a background
-job, and not the passage of time. Publishing the manifest changes what a **new**
-install asks for; it does not touch a grant that already exists. The only thing
-that widens a grant is the merchant walking through their own store's permission
-screen once more.
+Nothing widens it on the merchant's behalf. Not deploying this package, not a
+webhook, not a background job, and not the passage of time. Publishing the new
+manifest changes what a **new** install asks for; it does not rewrite a grant that
+already exists. What widens a grant is the merchant approving it, and there are
+two ways they can meet that decision: the approval prompt that Shopify's managed
+installation shows the next time they open the app (this manifest sets
+`use_legacy_install_flow = false`, which is that mode, and Shopify's documentation
+says "merchants are prompted to approve the updated access scopes when they open
+your app"), and this app's own re-authorisation link described in section 3. Which
+of the two a given store meets first has not been observed against a development
+store, and the procedure does not depend on it: both end at a permission screen of
+the merchant's own store, and the comparison that reads the result is the same.
 
 So there are two distinct populations from the moment the manifest is published,
 and they are described separately in [`INSTALL.md`](INSTALL.md): a merchant
@@ -212,10 +222,22 @@ re-consented, and inventing one would mean reversing that decision.
 
 **The Factuarea backend stores the granted set next to the credential its own leg
 obtained**, in `integration_credentials.token_scope`. The rows of the `shopify`
-provider whose stored grant carries the five write permissions are exactly the
-stores that re-consented; the rows carrying only the two read permissions are
-exactly the stores that have not. That column is the inventory, and it is the one
-the reversal procedure of section 6 also uses to decide who has to be written to.
+provider whose stored grant carries the five write permissions are the stores
+that re-consented. The rows carrying only the two read permissions are NOT all
+stores that have not: since 2026-12-01 the backend leg asks only for the
+permissions of the lanes the merchant's Factuarea account has, so an account that
+invoices the store's orders and has none of the ERP modules (warehouses,
+fulfilment, returns) holds the two reads by design, and nothing is waiting for it.
+Only a read-only row whose account HAS those modules is a store that has not
+re-consented. That column, read together with the account's modules, is the
+inventory, and it is the one the reversal procedure of section 6 also uses to
+decide who has to be written to.
+
+Two details of the stored value, so that nobody misreads it. Shopify may answer
+with a list that carries a write permission and not the read permission it
+includes (`write_orders` without `read_orders`), and a row shaped like that is a
+complete grant. And the backend's own comparison, which this repository does not
+control, reads that value by exact name.
 
 **The second signal is per store and arrives without being asked for**: the typed
 permanent failure of the outbound lane names the store and the permission that is

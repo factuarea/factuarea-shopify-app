@@ -202,10 +202,14 @@ the face of it this is one.
 1. **There is exactly one Shopify application, and it has two authorisation
    legs.** One client id, one client secret, two registered callback URLs: this
    app's, and the Factuarea backend's. Both legs authorise the **same**
-   application against the **same** store, which is why both must ask for the
-   same set — a set that differs on one side shows the merchant a second consent
-   screen, and in the write direction it leaves the backend holding a credential
-   that cannot publish what it was asked to publish.
+   application against the **same** store, which is why the declared set has to
+   be the same on both sides — a set that differs shows the merchant a second
+   consent screen, and in the write direction it leaves the backend holding a
+   credential that cannot publish what it was asked to publish. The app's leg
+   always asks for all seven; the backend's leg asks for the part of that set the
+   merchant's Factuarea account uses (the two reads when the account only
+   invoices the store's orders), and never for anything outside it, so Shopify
+   has nothing new to ask on the second leg.
 2. **The leg that submits is not the leg that writes.** This app obtains the
    token, serves the embedded settings screen and answers its five webhooks. Its
    entire use of the Admin API is a single query per screen load
@@ -230,11 +234,13 @@ the face of it this is one.
    ([`../scripts/check-scope-justification.mjs`](../scripts/check-scope-justification.mjs))
    fails on a requested permission with no justification and on a justification
    left behind for a permission that is no longer requested.
-5. **Two write permissions were deliberately not requested**, and saying so is
+5. **Three permissions were deliberately not requested**, and saying so is
    part of the answer: `write_assigned_fulfillment_orders`, because it is the
    permission of apps that **are** the assigned fulfilment service and Factuarea
-   is not one; and `read_products`, because writing products already carries the
-   read the catalogue push needs.
+   is not one; `read_products`, because writing products already carries the
+   read the catalogue push needs; and `read_locations`, because `write_inventory`
+   already carries the read of the store's locations that the warehouse mapping
+   uses.
 
 **What not to answer.** Do not say the app "may write in the future". It does not
 and it is not going to; the future tense turns a precise arrangement into a
@@ -279,15 +285,18 @@ section nothing in this repository can settle by itself.
       reason and on a reason left behind for a permission no longer requested.
       Asking for more than is used still delays a public app's review and still
       frightens the merchant on the install screen, which is why
-      `write_assigned_fulfillment_orders` and `read_products` are deliberately
-      absent. The answer to give when the reviewer asks about the five write ones
+      `write_assigned_fulfillment_orders`, `read_products` and `read_locations`
+      are deliberately absent. The answer to give when the reviewer asks about the five write ones
       is section 3.5, and it goes in the submission notes before they ask.
 - [ ] **The manifest published to Shopify declares all seven permissions**, in the
       same order as `REQUESTED_SCOPES`. `npm run check:manifest` proves the file
       in this repository agrees with the constants; what it cannot see is whether
       the version that Shopify holds was actually pushed. Publishing it is a step
-      somebody takes, and until it is taken a new install still consents to the
-      old set while the backend asks for seven — the merchant then consents
+      somebody takes — `shopify app deploy`, from a checkout whose
+      `shopify.app.toml` carries the real `client_id`, `application_url` and
+      redirect URLs, which creates an app version and releases it unless told not
+      to — and until it is taken a new install still consents to the old set while
+      the backend asks for more than that set holds — the merchant then consents
       twice.
 - [ ] **This package is deployed BEFORE the widened manifest is published.** The
       order is not interchangeable: a store that re-consents against a deployment
@@ -301,7 +310,7 @@ section nothing in this repository can settle by itself.
       `npm run check:dossier`.
 - [ ] **[`RE-AUTHORISATION.md`](RE-AUTHORISATION.md) has been read by whoever is
       publishing**, because the installed base is affected from the moment the
-      manifest goes out and nothing re-consents a store by itself.
+      manifest goes out and only each merchant can widen their own store's grant.
 - [ ] **The app is free and gates nothing behind a payment.** No Shopify billing
       call, no plan check inside the app, no feature unlocked by a licence key. The
       commercial boundary is Factuarea, on its own site.

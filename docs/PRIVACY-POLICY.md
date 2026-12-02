@@ -54,8 +54,9 @@ refund of a return the merchant has accepted can be recorded on the order it
 belongs to.
 
 **Who uses them: not this app.** A single Shopify application serves both this app
-and the connection to Factuarea, and both must request the same permissions —
-otherwise the merchant would be asked to consent twice. Factuarea, the invoicing
+and the connection to Factuarea, and the connection to Factuarea never asks for
+a permission this app does not — otherwise the merchant would be asked to consent
+twice. Factuarea, the invoicing
 service the merchant already uses, is what exercises them: the two read
 permissions to build the invoice, and the five write permissions to publish back
 into the store what the merchant's own Factuarea account says — the catalogue and

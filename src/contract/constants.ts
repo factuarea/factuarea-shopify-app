@@ -69,6 +69,21 @@
  * that never appears in the merchant's order, not as a consent screen anybody
  * sees.
  *
+ * ONE REFINEMENT, since 2026-12-01 (`BR-INT-249`, DEV-212), measured against
+ * `ShopifyLaneAccess::scopesFor()` in the backend on 2026-12-02. The SET both
+ * sides declare is unchanged, and so is the equality above; what the backend leg
+ * puts in its authorisation address is no longer always the whole set. It asks
+ * for the permissions of the lanes the merchant's Factuarea account has: the two
+ * reads for an account that only invoices the store's orders, and the write
+ * permissions of the ERP modules (warehouses, fulfilment, returns) for an account
+ * that has them. It is always a SUBSET of the seven, so Shopify has nothing new
+ * to ask and still shows no second consent screen; and for the lanes an account
+ * does not have there is nothing to publish, so a credential without those
+ * permissions is the intended state and not a short grant. This app cannot tell
+ * the two apart — it asks Factuarea nothing — so its own leg keeps asking for
+ * all seven, which is what the manifest declares (`docs/RE-AUTHORISATION.md`,
+ * section 5).
+ *
  * What this app does NOT do, because the backend already does it and duplicating
  * it would produce two owners for one behaviour:
  *
@@ -405,7 +420,7 @@ export const BROWSER_SIGNATURE_PARAMETER = 'hmac';
  * two authorisation legs, which is why the sets must match — but it is exactly
  * the kind of thing a reviewer flags when nobody explains it.
  *
- * TWO PERMISSIONS DELIBERATELY NOT REQUESTED, so that nobody adds them back
+ * THREE PERMISSIONS DELIBERATELY NOT REQUESTED, so that nobody adds them back
  * thinking they were forgotten:
  *
  *   - `write_assigned_fulfillment_orders` — the permission of apps that ARE the
@@ -416,6 +431,13 @@ export const BROWSER_SIGNATURE_PARAMETER = 'hmac';
  *     push needs, so asking for it separately would be asking for more than is
  *     used, which delays a public app's review and frightens the merchant on the
  *     install screen.
+ *   - `read_locations` — the backend lists the store's locations so the merchant
+ *     can match each Factuarea warehouse to one (`ShopifyRemoteLocationReader`),
+ *     and Shopify accepts `read_locations`, `read_inventory` or
+ *     `read_markets_home` for that query; a write permission carries its read, so
+ *     `write_inventory` already covers it. That is the backend adapter's reading of
+ *     Shopify's documentation (2026-10-19) and has not been observed against a
+ *     real store. Asking for it separately would be asking for more than is used.
  */
 export const REQUESTED_SCOPES = [
 	'read_orders',
@@ -475,7 +497,8 @@ export const SCOPE_JUSTIFICATIONS: Readonly<
 		exercisedBy: 'the Factuarea backend connector',
 	},
 	write_inventory: {
-		reason: 'publishing available stock into the store',
+		reason:
+			"publishing available stock into the store, and reading the store's locations so that each Factuarea warehouse can be matched to one",
 		exercisedBy: 'the Factuarea backend connector',
 	},
 	write_merchant_managed_fulfillment_orders: {

@@ -88,7 +88,7 @@ app exercises none of the seven itself.**
 | `read_orders` | Orders, lines, taxes and refunds: the material an invoice is made of | The Factuarea backend connector |
 | `read_customers` | The buyer's name, billing address and tax identifier, which a complete invoice requires | The Factuarea backend connector |
 | `write_products` | Publishing the catalogue and its prices into the store | The Factuarea backend connector |
-| `write_inventory` | Publishing available stock into the store | The Factuarea backend connector |
+| `write_inventory` | Publishing available stock into the store, and reading the store's locations so that each Factuarea warehouse can be matched to one | The Factuarea backend connector |
 | `write_merchant_managed_fulfillment_orders` | Publishing preparation and shipment with its tracking, for orders the merchant serves from their own locations | The Factuarea backend connector |
 | `write_third_party_fulfillment_orders` | The same, for orders assigned to the locations of an external logistics operator | The Factuarea backend connector |
 | `write_orders` | Publishing the refund of a return the merchant has accepted | The Factuarea backend connector |
@@ -351,7 +351,7 @@ the merchant's own store:
 | Permission | What is written with it | Written by | Buyer personal data written or read |
 | --- | --- | --- | --- |
 | `write_products` | The product and its variants: title, price, identifiers | The Factuarea backend | None |
-| `write_inventory` | The available quantity of an item at an inventory location | The Factuarea backend | None |
+| `write_inventory` | The available quantity of an item at an inventory location. The store's locations are read with the same permission — identifier, name and active flag only — to match warehouses to them | The Factuarea backend | None |
 | `write_merchant_managed_fulfillment_orders` | The fulfilment order of a shipment the merchant serves from their own locations: that it was prepared and shipped, with its tracking | The Factuarea backend | None |
 | `write_third_party_fulfillment_orders` | The same fulfilment order when it is assigned to the locations of an external logistics operator | The Factuarea backend | None |
 | `write_orders` | One refund on the order, for a return the merchant has already accepted: amounts and lines | The Factuarea backend | None. The permission is write access to orders, and an order does carry the buyer's details; what the connector writes with it is the refund and nothing else |
