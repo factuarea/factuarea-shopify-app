@@ -1,6 +1,6 @@
 {
   "name": "@factuarea/shopify-app",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Factuarea's public Shopify app: it authorises the merchant's store before anything else, serves the embedded settings screen inside the Shopify admin, answers the three mandatory compliance webhooks and stores no buyer personal data. It does not issue invoices — Factuarea does.",
   "license": "SEE LICENSE IN LICENSE",
