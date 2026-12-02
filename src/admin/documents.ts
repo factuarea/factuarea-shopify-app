@@ -97,10 +97,13 @@ export interface ShopAndGrantResult {
  * carried.
  *
  * `currentAppInstallation { accessScopes { handle } }` was measured against the
- * pinned Admin API version (`DEFAULT_ADMIN_API_VERSION`, `2026-01`) on
+ * Admin API version this app pinned when the field was added (`2026-01`) on
  * 2026-09-19: the field exists, returns `[AccessScope!]!`, and this exact query is
- * the published example
- * (https://shopify.dev/docs/api/admin-graphql/2026-01/queries/currentAppInstallation).
+ * the published example. It was measured again against the version pinned today
+ * (`DEFAULT_ADMIN_API_VERSION`, `2026-07`) on 2026-12-02: the query and
+ * `AppInstallation.accessScopes` (`[AccessScope!]!`) are both still listed and
+ * neither carries a deprecation
+ * (https://shopify.dev/docs/api/admin-graphql/2026-07/queries/currentAppInstallation).
  * It reads nothing about any buyer, so the answer this app owes a data request
  * does not change by a letter.
  */

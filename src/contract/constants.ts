@@ -500,15 +500,15 @@ export const SCOPE_JUSTIFICATIONS: Readonly<
  * The environment may override it with `SHOPIFY_ADMIN_API_VERSION`, but this is
  * the value the manifest gate compares `shopify.app.toml` against and the value a
  * deployment gets when it declares nothing. It matches the backend pin
- * (`integrations.shopify.admin_api_version`, measured `2026-01` on 2026-09-03),
- * so the two deployments do not silently drift onto different versions of the
- * same API.
+ * (`integrations.shopify.admin_api_version`, measured `2026-07` on 2026-12-02;
+ * the backend moved from `2026-01` on 2026-10-04), so the two deployments do not
+ * silently drift onto different versions of the same API.
  *
  * Whatever the value, it must exist in `src/admin/versionCalendar.ts` or the app
  * refuses to start: emitting against a version with no known end-of-support date
  * is how a fall-forward becomes an HTTP 200 with another version's fields.
  */
-export const DEFAULT_ADMIN_API_VERSION = '2026-01';
+export const DEFAULT_ADMIN_API_VERSION = '2026-07';
 
 /** Shape a pinned Admin API version has to have. */
 export const ADMIN_API_VERSION_PATTERN = /^\d{4}-\d{2}$/;

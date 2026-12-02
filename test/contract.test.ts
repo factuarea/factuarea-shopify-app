@@ -141,7 +141,7 @@ test('every requested scope is justified, and no justification is an orphan', ()
 });
 
 test('the pinned API version matches the backend pin and its declared shape', () => {
-	assert.equal(DEFAULT_ADMIN_API_VERSION, '2026-01');
+	assert.equal(DEFAULT_ADMIN_API_VERSION, '2026-07');
 	assert.ok(ADMIN_API_VERSION_PATTERN.test(DEFAULT_ADMIN_API_VERSION));
 	assert.equal(API_VERSION_FRESHNESS_WARNING_DAYS, 90);
 });

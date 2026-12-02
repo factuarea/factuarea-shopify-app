@@ -88,7 +88,7 @@ test('PORT may be omitted and falls back to the declared default', () => {
 });
 
 test('SHOPIFY_ADMIN_API_VERSION may be omitted and falls back to the frozen pin', () => {
-	assert.equal(loadConfig(testEnv({ SHOPIFY_ADMIN_API_VERSION: undefined })).adminApiVersion, '2026-01');
+	assert.equal(loadConfig(testEnv({ SHOPIFY_ADMIN_API_VERSION: undefined })).adminApiVersion, '2026-07');
 });
 
 for (const key of [

@@ -115,7 +115,7 @@ redirect_urls = [
 # `src/admin/versionCalendar.ts` with its published and end-of-support dates.
 # `scripts/check-app-manifest.mjs` fails on a divergence, and the app refuses to
 # start on a version the calendar does not list.
-api_version = "2026-01"
+api_version = "2026-07"
 
 # The three mandatory compliance topics. Every public app must expose them, and the
 # App Store review hits each one with a deliberately WRONG signature and expects

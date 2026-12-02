@@ -284,8 +284,11 @@ warning that went quiet exactly when the problem materialised would be the worst
 possible failure of that module.
 
 **This red arrives by the passage of time, on purpose. It is not a stale test.**
-Today's pin, `2026-01`, is supported until `2027-01-01`, so its watch turns red at
-the start of October 2026 — a quarter before anything breaks.
+Today's pin, `2026-07`, is supported until `2027-07-01`, so its watch turns red at
+the start of April 2027 — a quarter before anything breaks. The pin follows the
+Factuarea backend's (`integrations.shopify.admin_api_version`), which moved from
+`2026-01` to `2026-07` on 2026-10-04; this app moved with it, because the pin is
+the one thing both deployments must share.
 
 ### The repair
 
