@@ -285,6 +285,28 @@ test('a grant that covers MORE than was requested is accepted', async () => {
 	assert.equal(await exchangeOver(grantingTransport(calls, scope))(SHOP, CODE), TOKEN);
 });
 
+test('a grant that carries write_orders and no read_orders is accepted: the write includes the read', async () => {
+	const calls: RecordedCall[] = [];
+	const scope = grantWithout('read_orders');
+
+	// Shopify's documentation of this exchange says a `write_*` scope includes its
+	// matching `read_*` scope and that the answer may carry only the write one. A
+	// store that consented to all seven and was answered that way has to install.
+	assert.ok(scope.split(',').includes('write_orders'));
+	assert.ok(!scope.split(',').includes('read_orders'));
+	assert.equal(await exchangeOver(grantingTransport(calls, scope))(SHOP, CODE), TOKEN);
+});
+
+test('a grant with read_orders and no write_orders is refused: the read does not include the write', async () => {
+	const calls: RecordedCall[] = [];
+	const error = await rejectionOf(() =>
+		exchangeOver(grantingTransport(calls, grantWithout('write_orders')))(SHOP, CODE),
+	);
+
+	assert.ok(error instanceof TokenExchangeRejected);
+	assert.ok(error.message.includes('write_orders'));
+});
+
 test('the granted permissions are read as a set, so spacing and order do not matter', async () => {
 	const calls: RecordedCall[] = [];
 	// The declared set, reversed, padded and with a trailing comma: all three are

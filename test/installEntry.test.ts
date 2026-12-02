@@ -618,6 +618,13 @@ test('a grant missing ONE write permission is short, whichever one it is', async
 	// and a comparison that had drifted into a prefix, a length or a subset of the
 	// set would still pass a single-permission case.
 	for (const withheld of REQUESTED_SCOPES) {
+		// `read_orders` is covered by the `write_orders` that stays in the grant
+		// (Shopify's write-includes-read), so withholding it alone is not a short
+		// grant. The test below asserts exactly that.
+		if (withheld === 'read_orders') {
+			continue;
+		}
+
 		const sessionStore = new RecordingSessionStore();
 
 		await sessionStore.put(storedSession());
@@ -629,6 +636,29 @@ test('a grant missing ONE write permission is short, whichever one it is', async
 
 		assertAuthorises(response, `a grant without ${withheld}`);
 	}
+});
+
+test('a grant that carries write_orders and no read_orders is not short: the write includes the read', async () => {
+	// Shopify's documentation says a write_* scope includes its read_* scope and
+	// that the granted list may carry only the write one. A store that consented to
+	// all seven must reach its screen, not be sent round the permission screen on
+	// every launch.
+	const sessionStore = new RecordingSessionStore();
+
+	await sessionStore.put(storedSession());
+
+	const granted = REQUESTED_SCOPES.filter((scope) => scope !== 'read_orders');
+
+	assert.ok(granted.includes('write_orders'), 'the grant under test must carry the write half');
+
+	const response = await handlerOver(
+		sessionStore,
+		adminClientGranting(granted),
+	)({ url: launchUrl(vector('valid-launch')) });
+
+	assertServedNoScreen(response, 'a grant without read_orders but with write_orders');
+	assert.equal(response.status, STATUS.redirect);
+	assert.ok((response.headers['Location'] ?? '').startsWith(`${ROUTES.embeddedScreen}?`));
 });
 
 // --------------------------------------------------------------------------

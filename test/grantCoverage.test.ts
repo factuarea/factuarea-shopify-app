@@ -99,10 +99,19 @@ test('covered is true exactly when the missing list is empty', () => {
 test('a permission granted under a different name does not count', () => {
 	// Exact names. A prefix, a suffix or a near-miss is a different permission,
 	// and crediting it would report a coverage the store does not have.
-	const coverage = coverageOf(['read_order', 'read_orders_all', 'READ_ORDERS', ...declaredWithout('read_orders')]);
+	//
+	// `write_orders` is taken out together with `read_orders` on purpose: while it
+	// is held it credits `read_orders` (see the write-includes-read tests below),
+	// and what this test is about is that the near-misses credit nothing.
+	const coverage = coverageOf([
+		'read_order',
+		'read_orders_all',
+		'READ_ORDERS',
+		...declaredWithout('read_orders', 'write_orders'),
+	]);
 
 	assert.equal(coverage.covered, false);
-	assert.deepEqual(coverage.missing, ['read_orders']);
+	assert.deepEqual(coverage.missing, ['read_orders', 'write_orders']);
 });
 
 test('the comma-separated grant Shopify answers with is read into names', () => {
@@ -145,38 +154,56 @@ test('what the reader returns is what the comparison accepts', () => {
 	assert.equal(coverageOf(parseGrantedScopes('read_orders, read_customers')).covered, false);
 });
 
-test("Shopify's write-implies-read is NOT assumed: the declared read must be present by name", () => {
-	// `write_x` grants `read_x` in Shopify's own terms. This comparison does not
-	// see that implication, and that is CORRECT rather than a gap: it requires
-	// every REQUESTED name to be present, which is the only question the app has.
-	//
-	// The demonstration uses real names, because the declared set contains both
-	// halves of exactly one such pair: `read_orders` and `write_orders`. A store
-	// holding `write_orders` may read orders as far as Shopify is concerned, and
-	// still does not cover a declared set that names `read_orders`.
+test("Shopify's write-includes-read IS credited: a declared read is covered by the write that includes it", () => {
+	// Shopify's documentation of the authorisation code grant says a `write_*` scope
+	// includes its matching `read_*` scope and that the answer MAY carry only the
+	// write one ("treat a requested read_* as satisfied by its write_*"). The
+	// declared set contains both halves of exactly one such pair, `read_orders` and
+	// `write_orders`, so a store that consented to all seven may be answered
+	// without `read_orders` and still has to count as covered: reading it as short
+	// would refuse the install and send the merchant round the permission screen
+	// forever.
 	const granted = declaredWithout('read_orders');
 
 	assert.ok(granted.includes('write_orders'), 'the grant under test must carry the write half');
+	assert.ok(!granted.includes('read_orders'), 'the grant under test must not carry the read half');
+
+	const coverage = coverageOf(granted);
+
+	assert.equal(coverage.covered, true);
+	assert.deepEqual(coverage.missing, []);
+});
+
+test('the credit goes one way: a read permission never covers its write permission', () => {
+	// Holding `read_orders` says nothing about `write_orders`, and the refund of an
+	// accepted return needs the second. With `write_orders` withheld and
+	// `read_orders` present, the write is still reported missing.
+	const granted = declaredWithout('write_orders');
+
+	assert.ok(granted.includes('read_orders'), 'the grant under test must carry the read half');
 
 	const coverage = coverageOf(granted);
 
 	assert.equal(coverage.covered, false);
-	assert.deepEqual(coverage.missing, ['read_orders']);
+	assert.deepEqual(coverage.missing, ['write_orders']);
 });
 
-test('a lone write permission credits no read permission at all', () => {
-	// The same rule stated the way task 2.7 names it — a grant of `write_products`
-	// against a request naming `read_products`. It cannot be asked of the declared
-	// set directly, because `read_products` is DELIBERATELY not requested (writing
-	// products already carries the read the catalogue push needs, `constants.ts`),
-	// so what is asserted is the assertion behind it: holding the write half
-	// credits nothing but itself.
-	const coverage = coverageOf(['write_products']);
+test('the credit reaches only the read that matches the write by name', () => {
+	// `write_orders` includes `read_orders` and nothing else: it must not stand in
+	// for `read_customers`, which is a different resource, and a write permission
+	// whose read half is not declared (`write_products`) credits nothing but itself.
+	const onlyWriteOrders = coverageOf(['write_orders']);
 
-	assert.equal(coverage.covered, false);
-	assert.deepEqual(coverage.missing, declaredWithout('write_products'));
+	assert.equal(onlyWriteOrders.covered, false);
+	assert.deepEqual(onlyWriteOrders.missing, declaredWithout('read_orders', 'write_orders'));
+	assert.ok(onlyWriteOrders.missing.includes('read_customers'), 'a write on orders cannot cover reading customers');
+
+	const onlyWriteProducts = coverageOf(['write_products']);
+
+	assert.equal(onlyWriteProducts.covered, false);
+	assert.deepEqual(onlyWriteProducts.missing, declaredWithout('write_products'));
 	assert.ok(
-		!coverage.missing.includes('write_products'),
+		!onlyWriteProducts.missing.includes('write_products'),
 		'the one permission the store does hold must not be reported missing',
 	);
 });

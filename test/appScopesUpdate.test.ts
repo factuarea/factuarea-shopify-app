@@ -269,6 +269,34 @@ test(
 	},
 );
 
+test(
+	'a notice that carries write_orders and no read_orders still covers the declared set',
+	{ timeout: IO_TEST_TIMEOUT_MS },
+	async () => {
+		// Shopify's documentation says a write_* scope includes its read_* scope and
+		// that the list may carry only the write one. A store that consented to all
+		// seven must not lose its session on a notice shaped that way.
+		const { directory, store, cleanup } = fixture();
+
+		try {
+			const current = REQUESTED_SCOPES.filter((scope) => scope !== 'read_orders');
+
+			assert.ok(current.includes('write_orders'), 'the notice under test must carry the write half');
+
+			await store.put(sessionFor(SHOP_A));
+			const before = directorySnapshot(directory);
+
+			const response = await deliver(store, bodyOf({ id: 1, shop_id: 2, previous: [], current }));
+
+			assert.equal(response.status, STATUS.webhookAccepted);
+			assert.notEqual(await store.get(SHOP_A), null, 'a complete grant cost the merchant their session');
+			assert.deepEqual(directorySnapshot(directory), before, 'a notice with nothing to do changed the store');
+		} finally {
+			cleanup();
+		}
+	},
+);
+
 test('a body with no current field deletes nothing', { timeout: IO_TEST_TIMEOUT_MS }, async () => {
 	const { directory, store, cleanup } = fixture();
 

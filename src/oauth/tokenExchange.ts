@@ -395,35 +395,28 @@ function parseGrant(shop: string, status: number, body: string): TokenGrant {
  * the same way against the same `REQUESTED_SCOPES`, the same
  * {@link TokenExchangeRejected.insufficientScopes} is raised at the same point
  * of the exchange, and the token is discarded before any caller sees it. The two
- * rules were already identical in every respect — exact names, containment,
+ * rules were identical in every respect when it was made — exact names, containment,
  * surrounding whitespace tolerated, empty elements dropped — which is what made
  * this a substitution rather than a change of behaviour. What it buys is the
  * REASON for the failure: `coverageOf` hands back which permissions are absent,
  * so the refusal can name them instead of echoing the whole grant.
  *
  *
- * ## Exact names, now that five of the seven are write permissions
+ * ## Names, with the one credit Shopify documents, now that five of the seven are write permissions
  *
- * The comparison is on exact scope names. Shopify's `write_x` implies `read_x`,
- * and this check gives no credit for that implication.
+ * The comparison is on scope names, with a single credit: a requested `read_x` is
+ * satisfied by the `write_x` that includes it. Shopify's documentation of this
+ * very exchange says a `write_*` scope includes its matching `read_*` scope and
+ * that the answer MAY carry only the write one, and the set this app requests
+ * names both halves of one pair — `read_orders` and `write_orders`.
  *
- * That used to be justified by saying there was no configuration this app
- * accepts in which the implication could arise, because `REQUESTED_SCOPES` was
- * two READ scopes. THAT SENTENCE IS NO LONGER TRUE, and it is removed rather
- * than softened: the set now carries five write permissions, so a grant holding
- * `write_orders` without `read_orders` is a shape Shopify can genuinely produce,
- * and this check calls it short.
- *
- * It stays correct, because of what the exchange is actually asking. The
- * question is not "could this token do the work" but "did this store consent to
- * the set the application registered". The manifest, the environment —
- * `loadConfig` refuses one declaring anything else — and the backend connector
- * all declare the same seven names, and the second authorisation leg puts those
- * same seven in front of the merchant. A grant omitting one of them is consent
- * that does not match the registration, and the honest answer is to send the
- * merchant back to the permission screen rather than to infer the missing name
- * from a table Shopify owns and can change without telling this repository. The
- * same note, at more length, is in `src/security/grantCoverage.ts`.
+ * Until 2026-12-02 this check gave no credit for the implication, on the grounds
+ * that the question is "did this store consent to the set the application
+ * registered". That compares the list Shopify answers with, and not the consent:
+ * a store that consented to all seven and was answered without `read_orders`
+ * would have had its install refused here, with nothing wrong on any side. The
+ * rule, its evidence and the direction it works in are in
+ * `src/security/grantCoverage.ts`, which is where the comparison lives.
  *
  *
  * ## Every NEW install is already protected here. No installed store is

@@ -17,9 +17,11 @@ import type { GrantCoverage } from '../contract/types.js';
  *
  * ## The two rules that govern the comparison
  *
- * EXACT NAMES AND CONTAINMENT, not equality. A permission counts only when the
- * grant carries its name character for character; and a grant that is WIDER than
- * the declared set covers it. The second half is not leniency: a store that
+ * EXACT NAMES, ONE CREDIT, AND CONTAINMENT, not equality. A permission counts
+ * only when the grant carries its name character for character — or, for a `read_`
+ * permission, the `write_` permission that includes it, see the next section — and
+ * a grant that is WIDER than the declared set covers it. The last half is not
+ * leniency: a store that
  * authorised a wider set earlier keeps it, and Shopify may hand back more than was
  * asked for, so treating "more" as a failure would send a merchant to re-authorise
  * over a token that works perfectly. What may not pass is the other direction. A
@@ -36,33 +38,41 @@ import type { GrantCoverage } from '../contract/types.js';
  * controls.
  *
  *
- * ## Shopify's `write_x` implies `read_x`, and this comparison does not see it
+ * ## Shopify's `write_x` includes `read_x`, and this comparison DOES see it
  *
- * Measured, and stated here because it looks like a bug on first reading. In
- * Shopify's own terms a store that granted `write_orders` may also read orders:
- * the write permission carries its read. This comparison gives no credit for that
- * implication — a grant of `write_orders` alone leaves `read_orders` in `missing`.
+ * Decided on 2026-12-02 against Shopify's own documentation, reversing the rule
+ * this module was written with. The documentation of the authorisation code grant
+ * (the "Confirm the granted scopes" section) says that a `write_*` scope includes
+ * its matching `read_*` scope, so that "when you check the granted `scope` list,
+ * look for the write scope you requested rather than a separate read scope", and
+ * its own sample code says "Shopify may return only the write scope. Treat a
+ * requested read_* as satisfied by its write_*".
  *
- * That is CORRECT rather than a gap, and the reason is what the comparison asks:
- * every name the app REQUESTED must be present, not "is the app able to do what
- * the requested names would allow". The app's question is the first one, because
- * the manifest, the environment and the backend connector all declare the same
- * seven names and the second authorisation leg asks the merchant to consent to
- * those same seven; a grant that omits one of them is a store whose consent does
- * not match what the application registered, and the honest answer is to ask for
- * it rather than to infer it. Inferring it would also mean encoding Shopify's
- * implication table here and keeping it in step with their releases, which is a
- * second truth this repository would then have to maintain in order to accept
- * fewer names than it asked for.
+ * That matters here because the declared set names BOTH halves of exactly one
+ * pair: `read_orders` and `write_orders`. A store that consented to all seven may
+ * be answered with a list that carries `write_orders` and no `read_orders`. The
+ * earlier rule — exact names only, on the grounds that the comparison asks "did
+ * the store consent to the set the application registered" — compared the list
+ * Shopify ANSWERS WITH and not the consent, and it would have read that complete
+ * grant as short: the token exchange would refuse the install, the install probe
+ * would redirect the merchant to the permission screen on every launch, the
+ * settings screen would list as missing a permission that can never be granted
+ * separately, and the `app/scopes_update` receiver would delete the session on
+ * every notice. Nothing would have reported it, because every one of those is the
+ * app doing what it was written to do.
  *
- * The sentence this note replaces lives in `src/oauth/tokenExchange.ts`, in the
- * docblock of `assertScopesCoverRequest`: it justified the same exact-name
- * comparison by saying that `REQUESTED_SCOPES` was two READ permissions, so "there
- * is no configuration this app accepts in which the implication could arise". With
- * five write permissions in the set that sentence stopped being true — the
- * implication CAN arise now — and correcting it belongs to the phase that owns
- * that file, not to this one. The comparison it describes is unchanged and stays
- * right for the reason written above.
+ * So a declared `read_x` is covered by `read_x` or by `write_x`, and that is the
+ * whole of the rule. It is deliberately ONE direction and ONE shape: a `read_`
+ * name is credited by the `write_` name that follows the same pattern, as
+ * Shopify's sample does, and a `write_` name is never credited by anything but
+ * itself. The implication is not encoded as a table of Shopify's pairs: the
+ * declared set is the only place a name has to be looked up, and a pair Shopify
+ * adds later that this app does not request is not this module's business.
+ *
+ * Not measured against a real store: the documentation says Shopify MAY return
+ * only the write scope, and which of the two answers a given store gets has not
+ * been observed. The rule is correct under both, which is why it is the one to
+ * hold.
  *
  *
  * ## One gateway for the comma-separated form, and one form that must not use it
@@ -84,6 +94,10 @@ import type { GrantCoverage } from '../contract/types.js';
 
 /** How Shopify separates permission names in the exchange answer. Never a space. */
 const GRANT_SEPARATOR = ',';
+
+/** Opening of a permission that only reads, and the opening of the one that also writes. */
+const READ_PREFIX = 'read_';
+const WRITE_PREFIX = 'write_';
 
 /**
  * The names carried by a list of grant entries, with padding and blanks removed.
@@ -116,12 +130,27 @@ function cleanedNames(entries: readonly string[]): readonly string[] {
  */
 export function coverageOf(granted: readonly string[]): GrantCoverage {
 	const held = new Set(cleanedNames(granted));
-	const missing = REQUESTED_SCOPES.filter((scope) => !held.has(scope));
+	const missing = REQUESTED_SCOPES.filter((scope) => !holds(held, scope));
 
 	return Object.freeze({
 		covered: missing.length === 0,
 		missing: Object.freeze(missing),
 	});
+}
+
+/**
+ * Whether the held names carry one declared permission: by its own name, or, for
+ * a `read_` permission, through the `write_` permission that includes it.
+ *
+ * One direction only — see the section above. `write_` names, and every name that
+ * does not start with `read_`, are looked up as themselves.
+ */
+function holds(held: ReadonlySet<string>, declared: string): boolean {
+	if (held.has(declared)) {
+		return true;
+	}
+
+	return declared.startsWith(READ_PREFIX) && held.has(`${WRITE_PREFIX}${declared.slice(READ_PREFIX.length)}`);
 }
 
 /**
