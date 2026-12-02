@@ -22,7 +22,24 @@
  *     node scripts/check-english-only.mjs <path> [<path>...] [--allowlist <file>]
  *
  * The frozen invocation of this repository lives in `package.json` as
- * `check:english` and is `node scripts/check-english-only.mjs src docs README.md`.
+ * `check:english` and is
+ * `node scripts/check-english-only.mjs src docs README.md shopify.app.toml .env.example`.
+ *
+ * THE ARGUMENT LIST IS THE ONLY DEFINITION OF WHAT IS SWEPT. This file hardcodes
+ * no path — that is what lets it be copied into a sibling repository unchanged —
+ * so a target dropped from `package.json` is a tree that stops being read, and
+ * the run stays green while it happens. `test/checkEnglishOnly.test.ts` is what
+ * stops that: it reads the frozen invocation out of `package.json`, asserts that
+ * every target above is still named, and sweeps whatever it found. A trim goes
+ * red there, naming the command that has to be restored.
+ *
+ * THE LAST TWO TARGETS WERE ADDED BY THE WRITE-PERMISSION CHANGE, and the reason
+ * is that both carry text a person reads and neither is source or documentation:
+ * the manifest declares the application name, the handle and the block comments
+ * that explain the seven permissions, and the environment example is the file a
+ * maintainer opens first, whose hash comments explain what each variable is for.
+ * They were outside the scope for as long as they carried nothing anybody read
+ * as prose, and the permissions table put prose in both.
  *
  * TWO DIRECTORIES ARE OUTSIDE THAT SCOPE, and both exclusions are mechanical
  * rather than convenient. A repository that copies this file has to keep its own
@@ -74,9 +91,15 @@
  *      the scope names the directory and not a list of files, so a document
  *      added tomorrow is swept without anybody remembering to add it.
  *
- * If the listing copy ever lands OUTSIDE `src`, `docs` and `README.md` — a
- * root-level file, the app manifest — the scope argument in `package.json` has
- * to grow. That is a `package.json` edit, not a change to this file.
+ *   5. The app manifest and the environment example, both named as files rather
+ *      than reached through a directory. They are configuration that carries
+ *      prose: the permissions block of the manifest and the variable comments of
+ *      the example both explain, in sentences, what seven permissions are for.
+ *
+ * If human-visible text ever lands outside those five, the scope argument in
+ * `package.json` has to grow again. That is a `package.json` edit, not a change
+ * to this file — and the self-check has to grow with it, or the new target is a
+ * target nothing pins.
  *
  * ---------------------------------------------------------------------------
  * FILE KINDS
@@ -88,8 +111,17 @@
  *     are removed before inspection.
  *   - `.json` `.toml` `.txt` `.html` — every line, as plain text. These carry
  *     configuration and copy in equal measure and have no cheap way to tell the
- *     two apart, so the conservative reading wins: inspect everything.
- *   - every other extension is ignored.
+ *     two apart, so the conservative reading wins: inspect everything. A hash
+ *     comment is a line like any other and is inspected with the rest, which is
+ *     what puts the commentary of the app manifest under the gate.
+ *   - every other extension is ignored WHEN THE WALK FOUND IT, and inspected as
+ *     plain text WHEN IT WAS NAMED on the command line. The asymmetry is the
+ *     point: a walk cannot ask whether an unknown extension holds prose, while
+ *     somebody who typed the path has already answered that question. Without
+ *     the second half, naming `.env.example` collected nothing and the gate
+ *     printed "no Spanish found" on a file it had never opened — "I cannot see
+ *     it" reported as "it is clean", which is what the exit codes below exist to
+ *     make impossible.
  *
  * ---------------------------------------------------------------------------
  * OUTPUT AND EXIT CODES
@@ -1033,8 +1065,12 @@ function formatReportedString(text) {
  * @param {string} target
  * @param {{ filePath: string, kind: 'source' | 'markdown' | 'plain' }[]} collected
  * @param {string[]} warnings
+ * @param {boolean} named
+ *        True when this path was NAMED on the command line, false when the walk
+ *        reached it. A named file is always inspected; a walked one has to carry
+ *        a known extension. See the note on FILE KINDS in the header.
  */
-function collectFiles(target, collected, warnings) {
+function collectFiles(target, collected, warnings, named) {
 	let stats;
 	try {
 		stats = statSync(target);
@@ -1064,7 +1100,7 @@ function collectFiles(target, collected, warnings) {
 			if (entry.isDirectory() && (SKIPPED_DIRECTORIES.has(entry.name) || entry.name.startsWith('.'))) {
 				continue;
 			}
-			collectFiles(path.join(target, entry.name), collected, warnings);
+			collectFiles(path.join(target, entry.name), collected, warnings, false);
 		}
 		return;
 	}
@@ -1079,6 +1115,18 @@ function collectFiles(target, collected, warnings) {
 		return;
 	}
 	if (PLAIN_TEXT_EXTENSIONS.has(extension)) {
+		collected.push({ filePath: target, kind: 'plain' });
+		return;
+	}
+
+	// A file NAMED on the command line is inspected whatever its extension, as
+	// plain text. Dropping it would report "no Spanish found" on a run that never
+	// opened it, which is the one outcome the exit codes of this gate exist to
+	// make impossible; `.env.example` is exactly that case and was silently
+	// unread until this rule existed. A walked file is not treated this way on
+	// purpose: the walk cannot ask whether an unknown extension holds prose,
+	// while somebody who types the path has already answered that question.
+	if (named) {
 		collected.push({ filePath: target, kind: 'plain' });
 	}
 }
@@ -1124,7 +1172,7 @@ export function scan(paths, allowlist) {
 	const warnings = [];
 
 	for (const target of paths) {
-		collectFiles(target, collected, warnings);
+		collectFiles(target, collected, warnings, true);
 	}
 
 	for (const warning of warnings) {
@@ -1180,8 +1228,10 @@ const HELP_TEXT = `English-only gate.
 
 Fails when a human-visible string is written in Spanish. Inspects the string
 literals and comments of .ts/.mts/.mjs/.js sources, the prose of .md documents
-and every line of .json/.toml/.txt/.html files. Paths that do not exist are
-skipped with a warning.
+and every line of .json/.toml/.txt/.html files. A file NAMED on the command line
+is inspected as plain text whatever its extension; inside a directory, only the
+extensions above are collected. Paths that do not exist are skipped with a
+warning.
 
 Exit codes: 0 clean, 1 findings, 2 the gate could not run as configured.
 `;

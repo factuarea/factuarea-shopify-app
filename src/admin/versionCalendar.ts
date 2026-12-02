@@ -57,13 +57,13 @@ import { UnknownApiVersion } from '../contract/errors.js';
  * the two is emitting against a version the other believes is dead. Every entry
  * from `2024-10` to `2026-07` below is COPIED, date for date, from
  * `backend/app/Integration/Domain/ValueObject/ShopifyApiVersionCalendar.php`,
- * measured on 2026-09-03. The reason text is rewritten in English (this repository
- * publishes in English, see `src/contract/errors.ts`), the dates are not rewritten
- * at all.
+ * measured on 2026-09-03 and checked again on 2026-12-02. The reason text is rewritten
+ * in English (this repository publishes in English, see `src/contract/errors.ts`),
+ * the dates are not rewritten at all.
  *
  * ONE entry — `2026-10` — is listed here and NOT in the backend. That is written
  * down rather than left to be discovered: pinning this app to `2026-10` while the
- * backend still pins `2026-01` is legal on both sides, but pinning the BACKEND to
+ * backend pins `2026-07` is legal on both sides, but pinning the BACKEND to
  * `2026-10` would make it refuse to start until its own calendar is extended too.
  * Both catalogues are append-only, so extending the backend's is an addition, never
  * an edit.
@@ -140,8 +140,8 @@ export const ADMIN_API_VERSION_CALENDAR: Readonly<Record<string, AdminApiVersion
 		published: '2026-01-01',
 		sunset: '2027-01-01',
 		reason:
-			"January 2026 quarterly version. Date WRITTEN from Shopify's version calendar. This is the version both " +
-			'this app and the backend pin today (DEFAULT_ADMIN_API_VERSION, integrations.shopify.admin_api_version).',
+			"January 2026 quarterly version. Date WRITTEN from Shopify's version calendar. It was the version both " +
+			'this app and the backend pinned until the backend moved to 2026-07 on 2026-10-04 and this app followed.',
 	},
 	'2026-04': {
 		published: '2026-04-01',
@@ -155,14 +155,15 @@ export const ADMIN_API_VERSION_CALENDAR: Readonly<Record<string, AdminApiVersion
 		sunset: '2027-07-01',
 		reason:
 			"July 2026 quarterly version. Date WRITTEN from Shopify's version calendar. Same entry as the backend " +
-			'calendar.',
+			'calendar. This is the version both this app and the backend pin today (DEFAULT_ADMIN_API_VERSION, ' +
+			'integrations.shopify.admin_api_version).',
 	},
 	'2026-10': {
 		published: '2026-10-01',
 		sunset: '2027-10-01',
 		reason:
 			"October 2026 quarterly version. Date WRITTEN from Shopify's version calendar. NOT present in the backend " +
-			'calendar as measured on 2026-09-03: pinning this app here is fine, pinning the backend here would make it ' +
+			'calendar as measured on 2026-12-02: pinning this app here is fine, pinning the backend here would make it ' +
 			'refuse to start until its own append-only catalogue is extended.',
 	},
 };

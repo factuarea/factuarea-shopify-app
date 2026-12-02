@@ -2,7 +2,9 @@
 
 Running this app: what it needs, how it starts, and the three maintenance jobs it
 will eventually ask of you — rotating the application secret, raising the pinned
-Admin API version, and answering the version watch when it turns red.
+Admin API version, and answering the version watch when it turns red. Section 6
+is the one support call it produces rather than a maintenance job, and it is
+there because the obvious place to look for it is the wrong one.
 
 Provisioning the machine, the domain and the certificate is not covered here and
 is not a task of this repository. See [`LIMITATIONS.md`](LIMITATIONS.md).
@@ -97,6 +99,32 @@ correctly rejects — and which the merchant experiences as an install that fail
 for no reason. When a second replica is needed, those two move to shared storage
 together with the session store.
 
+### A rate limit at the edge, which this deployment needs and does not contain
+
+**Put a rate limit in front of this process before it is public.** It is a
+prerequisite of the deployment rather than a hardening idea, and it is written
+here because nothing in this repository can supply it.
+
+Since the re-authorisation link exists, `GET /auth?shop=<store>` mints a pending
+install state without a Shopify signature — the merchant composes that navigation,
+so Shopify never signs it
+([`src/security/installState.ts`](../src/security/installState.ts)). The map of
+pending states is bounded at `INSTALL_STATE_MAX_PENDING`, ten thousand, and a mint
+that finds it full evicts the oldest entries rather than refusing. The measured
+consequence: **a sustained flood of roughly 167 unsigned arrivals a second — ten
+thousand inside a minute — evicts every legitimate pending state before a merchant
+can finish Shopify's consent screen, so while it lasts nobody completes an install
+or a re-authorisation.**
+
+Two things about that, and neither of them is reassurance. It fails **closed**: an
+evicted state makes the return leg refuse, so no credential is stored without a
+check, and the merchant's repair is to open the app again. And the cap is **not**
+the mitigation — it bounds what one process holds and slows nobody down. The
+mitigation is a limit on the requests themselves, at the edge in front of this
+deployment: a reverse proxy, a CDN or a WAF rule covering `/auth`. Whoever
+provisions the host owns it, and [`LIMITATIONS.md`](LIMITATIONS.md), section 2,
+counts it with the other things this repository does not ship.
+
 ### The session store
 
 One JSON file per store under `SESSION_STORE_DIR`, named after the store domain,
@@ -108,7 +136,12 @@ readable.
 Back it up with the rest of production. Losing it is recoverable — the next launch
 finds no session and authorises again, with no consent screen because the app is
 still installed with the same permissions — but it costs every store one redirect
-and it is not the way to find out that backups were not running.
+and it is not the way to find out that backups were not running. **A store whose
+grant is narrower than the set this app now declares is the exception: it does see
+Shopify's permission screen**, which is not a cost of the lost session but the
+step that store had pending anyway
+([`DATA-RETENTION.md`](DATA-RETENTION.md), section 2, and
+[`RE-AUTHORISATION.md`](RE-AUTHORISATION.md)).
 
 ### The retention purge
 
@@ -127,9 +160,13 @@ authorisation code, a session token or any buyer field. That is not a convention
 `npm run check:no-buyer-pii` sweeps for it, and the tests of the token exchange
 assert that neither the code nor the credential appears in any message.
 
-What a store access does leave behind is the fact of the access — when, which
-store, and what for — and never the datum accessed. The policy and where to read
-it are in [`STAFF-ACCESS.md`](STAFF-ACCESS.md).
+What an access made by the embedded settings screen leaves behind is the fact of
+the access — when, which store, and what for — and never the datum accessed. The
+credential probe of the authorisation entry point sends that same query and writes
+no line at all, deliberately and for the reason given in its own docblock
+([`src/oauth/installEntry.ts`](../src/oauth/installEntry.ts)); both are declared
+in [`PROTECTED-CUSTOMER-DATA.md`](PROTECTED-CUSTOMER-DATA.md), section 6. The
+policy and where to read it are in [`STAFF-ACCESS.md`](STAFF-ACCESS.md).
 
 ---
 
@@ -150,7 +187,7 @@ this repository:
 `SHOPIFY_CLIENT_SECRET`. There is no previous-secret key, no overlap period and no
 grace window. The Factuarea backend does have one for its own order-webhook
 verifier — a previous secret and a rotation timestamp in its configuration — but
-that covers the backend's receiver, not this app's four. Rotation here is a hard
+that covers the backend's receiver, not this app's five. Rotation here is a hard
 cutover: a restart with the new value, and the old one stops verifying the instant
 the process comes up.
 
@@ -247,8 +284,11 @@ warning that went quiet exactly when the problem materialised would be the worst
 possible failure of that module.
 
 **This red arrives by the passage of time, on purpose. It is not a stale test.**
-Today's pin, `2026-01`, is supported until `2027-01-01`, so its watch turns red at
-the start of October 2026 — a quarter before anything breaks.
+Today's pin, `2026-07`, is supported until `2027-07-01`, so its watch turns red at
+the start of April 2027 — a quarter before anything breaks. The pin follows the
+Factuarea backend's (`integrations.shopify.admin_api_version`), which moved from
+`2026-01` to `2026-07` on 2026-10-04; this app moved with it, because the pin is
+the one thing both deployments must share.
 
 ### The repair
 
@@ -256,8 +296,12 @@ the start of October 2026 — a quarter before anything breaks.
 2. Read Shopify's changelog for the versions you are skipping over, and check the
    one query this app sends —
    [`src/admin/documents.ts`](../src/admin/documents.ts) — against them. There is
-   exactly one, and it asks for the shop's name. That is deliberately small: raising
-   the pin should be a decision about dates, not a migration.
+   exactly one, and it asks for three things: the shop's name, its permanent
+   domain and the permissions the store has granted
+   (`currentAppInstallation { accessScopes { handle } }`). That is deliberately
+   small: raising the pin should be a decision about dates, not a migration. None
+   of the three is a buyer field, which is what lets the dossier keep saying that
+   this app reads no personal data at all.
 3. Move `DEFAULT_ADMIN_API_VERSION` in
    [`src/contract/constants.ts`](../src/contract/constants.ts) **and** the version
    in `shopify.app.toml`, together.
@@ -280,3 +324,57 @@ can no longer be checked against anything.
 **Do not file it as a flaky or expired test.** It is the warning working. The whole
 reason it exists is that the alternative is finding out on an ordinary day, a
 quarter later, from a merchant.
+
+---
+
+## 6. "Nothing is being published into my store"
+
+The commonest support call this app will produce, now that Factuarea publishes
+back into the store. It sounds like a delivery problem and it almost never is
+one.
+
+### Look at the permission block first, not at the queue
+
+**Open the app on that store and read the settings screen.** Its **Permissions**
+block says either "All permissions granted" or "Some permissions are missing",
+and in the second case it lists, one line each, exactly what is not being
+published and why. That block is the answer in one look, and it is the answer the
+merchant is already holding.
+
+**The queue log is the wrong place to start, and it will mislead you.** A
+publication refused for a missing permission is not queued, not retried and not
+delayed: the Factuarea backend reads the permissions the store granted before
+emitting, and refuses with a **permanent, typed** failure naming the permission,
+because no number of retries can supply a consent the store never gave. So the
+queue is empty of that work rather than full of it, and an operator who goes
+looking for a backlog finds nothing wrong and concludes, incorrectly, that
+everything was sent.
+
+### The order to work through
+
+1. **Permissions.** The block above. If something is missing, the merchant's next
+   step is the one the screen already offers — "Authorise this store again" — and
+   the whole procedure, including what an operator can and cannot know about who
+   has re-consented, is [`RE-AUTHORISATION.md`](RE-AUTHORISATION.md). Stop here:
+   nothing further down the list can be diagnosed while a permission is missing.
+2. **Whether the merchant means the other direction.** "Nothing is happening"
+   sometimes means invoices, which is the reading direction and a different
+   problem entirely — it runs on the two read permissions and on the Factuarea
+   side of the connection. The settings screen separates the two: the
+   **Connection** block is about Factuarea, the **Permissions** block is about
+   what the store granted.
+3. **Whether the screen could read the permissions at all.** If Shopify did not
+   answer, the screen says so rather than guessing, and the state is simply not
+   shown. Reload before treating it as a finding.
+4. **Only then**, the emission itself, which is a matter for the Factuarea
+   backend and not for this app. This app publishes nothing and never did.
+
+### What not to do
+
+- **Do not widen anything on the merchant's behalf.** It is not possible, and
+  looking for a way to do it is how somebody ends up editing a stored grant by
+  hand — which produces a lane that believes it holds a permission it does not.
+- **Do not delete the store's session to "reset" it.** It costs the merchant a
+  redirect and changes nothing about the grant.
+- **Do not read a missing permission as an outage.** It is a consent that was
+  never given, and the person who can give it is the merchant.

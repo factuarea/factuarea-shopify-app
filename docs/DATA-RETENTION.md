@@ -19,8 +19,8 @@ fifth ever appears.
 
 | What is stored | Why it exists | How long it is kept |
 | --- | --- | --- |
-| `shopDomain` — the permanent `<store>.myshopify.com` domain | Identifies the store. It is the record key. | Until deleted by one of the four events below |
-| `encryptedAccessToken` — the Shopify access token, encrypted at rest | Runs the single presentation query that shows the store name on the settings screen | Same |
+| `shopDomain` — the permanent `<store>.myshopify.com` domain | Identifies the store. It is the record key. | Until deleted by one of the five events below |
+| `encryptedAccessToken` — the Shopify access token, encrypted at rest | Runs the single query that proves the credential still works, shows the store name on the settings screen and reads which permissions the store has granted | Same |
 | `installedAt` — when the store authorized the app | Support and audit: when this store granted access | Same |
 | `lastAccessedAt` — when the session was last used | Drives the retention clock below | Same |
 
@@ -33,6 +33,35 @@ field never reaches the disk, and the gate
 [`scripts/check-no-buyer-pii.mjs`](../scripts/check-no-buyer-pii.mjs) — wired
 into `verify` in [`package.json`](../package.json) — fails the build if the list
 or the persisted model ever grows a buyer field.
+
+### What the widened permission set did not add
+
+The app now asks for seven permissions rather than two, five of which write
+([`RE-AUTHORISATION.md`](RE-AUTHORISATION.md)). **Nothing about what this app
+stores changes because of it, and that is a decision rather than an oversight.**
+What the widening did add is one more way a record is deleted — the scope-change
+notice, the fourth row of section 3 — which removes a record rather than keeping
+one.
+
+**The set of permissions a store has granted is not stored.** It is read inside
+the same query the app already sent — the one that proves the credential and
+fetches the store name — and discarded when the answer has been used. It is never
+written to the session file, never logged, and never carried between requests. So
+there is no new record, no new field and **no new retention period to declare**:
+the table above is still the whole of what this app keeps, and the four names it
+lists are still four.
+
+Persisting it was considered and rejected. It would be a fifth field in a list
+the compiler closes at four, it would turn
+[`scripts/check-no-buyer-pii.mjs`](../scripts/check-no-buyer-pii.mjs) red, it
+would change what this app has to answer to a data request, what the Level 2
+dossier has to defend and what a deletion notice has to delete — and it would
+save no network call at all, because the query is sent either way.
+
+**The write permissions do not widen what is read, either.** They let the
+Factuarea backend publish products, stock, fulfilments and refunds **into** the
+store. None of those is a buyer field, none of them is read by this app, and none
+of them reaches this app's disk.
 
 ## 2. The retention period
 
@@ -51,15 +80,22 @@ forever — `isExpired` in the same file.
 Expiring a session early is cheap and that is why the period can be short: the
 install entry point finds no session, authorizes again, and because the app is
 still installed with the same permissions Shopify does not show the merchant a
-consent screen. No invoice is affected.
+consent screen. No invoice is affected. The one case where a consent screen does
+appear is a store whose grant no longer covers what the app asks for, and there
+it is not a cost of the expiry but the step that store had pending anyway
+([`RE-AUTHORISATION.md`](RE-AUTHORISATION.md)).
 
 The period is **not configurable from the environment**. A retention period an
 operator can raise is a retention period this document cannot promise.
 
 ## 3. Who deletes it, and how often
 
-Four independent deletion paths. Three are immediate and event-driven; the
-fourth is the scheduled sweep that guarantees the promise even when no event ever
+**This table is the one list of the deletion paths.** Every other document of this
+package cites it rather than enumerating them again, because two lists of the same
+thing are two lists that disagree.
+
+Five independent deletion paths. Four are immediate and event-driven; the fifth
+is the scheduled sweep that guarantees the promise even when no event ever
 arrives.
 
 | Event | What is deleted | When |
@@ -67,11 +103,16 @@ arrives.
 | Merchant uninstalls the app | The whole session record for that store | On the `app/uninstalled` notice, immediately |
 | Shopify sends `shop/redact` | The whole session record, and every trace of that store | On the notice, immediately |
 | Shopify sends `customers/redact` | Nothing to delete, and that is the honest answer: this app holds no buyer data. The notice is acknowledged. | On the notice |
+| Shopify sends `app/scopes_update` and the grant it reports no longer covers what the app declares | The whole session record for that store | On the notice, immediately. A notice reporting a **wider** grant, or one whose body cannot be read, deletes nothing |
 | Scheduled retention sweep | Every session with no use for 180 days | Daily, in the app process |
 
-The three notice paths are the compliance and uninstall receivers registered at
-the frozen routes in
-[`src/contract/constants.ts`](../src/contract/constants.ts) (`ROUTES`). The sweep
+The four notice paths are the compliance receivers, the uninstall receiver and
+the scope-change receiver, registered at the frozen routes in
+[`src/contract/constants.ts`](../src/contract/constants.ts) (`ROUTES`); the
+scope-change one is
+[`src/webhooks/appScopesUpdate.ts`](../src/webhooks/appScopesUpdate.ts), and the
+comparison that decides whether it deletes is `coverageOf` in
+[`src/security/grantCoverage.ts`](../src/security/grantCoverage.ts). The sweep
 is `purgeExpiredSessions` in
 [`src/sessions/retention.ts`](../src/sessions/retention.ts), scheduled by the
 process entry point (`src/index.ts`). Deletion is idempotent: a notice that
@@ -114,6 +155,11 @@ is worth stating plainly where the buyer data actually goes.
 
 The Factuarea backend — a separate deployment, not this repository — receives the
 merchant's orders through its own webhook subscriptions and issues the invoice.
+It also publishes back into the store, with the token obtained through this
+application: the catalogue and its prices, the available stock, the preparation
+and the shipment of an order with its tracking, and the refund of an accepted
+return. None of that is buyer personal data, and none of it passes through this
+app.
 The buyer data it processes is what a legal invoice in Spain requires: the
 buyer's name, billing address and, when the buyer provides it, the tax
 identifier (NIF). It keeps that data as part of the issued invoice, which the

@@ -96,7 +96,14 @@ export interface AppConfig {
 	readonly shopifyClientId: string;
 	/** Client secret of the same application. Signs webhooks, browser requests and session tokens. */
 	readonly shopifyClientSecret: string;
-	/** Permissions requested at authorisation. Always equal to `REQUESTED_SCOPES`. */
+	/**
+	 * Permissions requested at authorisation. Always exactly `REQUESTED_SCOPES`:
+	 * two to read the material an invoice is made of and five to write what the
+	 * platform publishes back into the store. `SHOPIFY_SCOPES` declares the same
+	 * set so a deployment can be read without opening the source; it is validated
+	 * against the frozen list and never trusted over it, so this field carries the
+	 * frozen list itself rather than whatever the environment happened to say.
+	 */
 	readonly requestedScopes: readonly string[];
 	/** Pinned Admin API version, `YYYY-MM`. */
 	readonly adminApiVersion: string;
@@ -348,8 +355,25 @@ function readEnvironment(source: EnvironmentSource, key: string): AppEnvironment
  * The key exists so a deployment can be READ without opening the source, not so
  * it can be changed: both authorisation legs run against the same Shopify
  * application, and a set that differs from `REQUESTED_SCOPES` makes the second
- * leg show the merchant a consent screen the design exists to avoid. Order is
- * irrelevant — Shopify treats the list as a set — so it is compared as one.
+ * leg ask the merchant for consent again. Order is irrelevant — Shopify treats
+ * the list as a set — so it is compared as one, after removing duplicates.
+ *
+ * EQUALITY, NOT CONTAINMENT, and the distinction earns its place now that the set
+ * is no longer read-only. What a store GRANTED is compared by containment, because
+ * a store may have authorised more than the app asks for and refusing a perfectly
+ * usable token would be absurd. This key is not a grant: it declares what the app
+ * REQUESTS, and requesting anything other than the frozen set is a broken
+ * deployment rather than a wider or narrower one. A superset accepted here would
+ * let an operator quietly ask a merchant for permissions no mutation justifies; a
+ * subset would let one ask for less than the outbound lane writes with, and that
+ * failure surfaces as a shipment that never appears in the merchant's order
+ * instead of as anything anybody sees at startup.
+ *
+ * The refusal names the DIFFERENCE before it prints the two sets. With seven
+ * permissions, the longest of them thirty-eight characters, two comma-separated
+ * runs buried in a sentence are something an operator has to diff by eye, and the
+ * one thing they need — which permission is missing, which one is not ours — is
+ * exactly what gets lost in the reading.
  */
 function readScopes(source: EnvironmentSource, key: string): readonly string[] {
 	const declared = readRequired(source, key)
@@ -357,17 +381,31 @@ function readScopes(source: EnvironmentSource, key: string): readonly string[] {
 		.map((scope) => scope.trim())
 		.filter((scope) => scope !== '');
 
-	const expected = [...REQUESTED_SCOPES].sort();
+	const expected: readonly string[] = [...REQUESTED_SCOPES].sort();
 	const actual = [...new Set(declared)].sort();
 
 	if (actual.length !== expected.length || actual.some((scope, index) => scope !== expected[index])) {
+		const missing = expected.filter((scope) => !actual.includes(scope));
+		const unexpected = actual.filter((scope) => !expected.includes(scope));
+		const difference: string[] = [];
+
+		if (missing.length > 0) {
+			difference.push(`it is missing "${missing.join(',')}"`);
+		}
+
+		if (unexpected.length > 0) {
+			difference.push(`it declares "${unexpected.join(',')}", which this app does not request`);
+		}
+
 		throw new ConfigurationIncomplete(
 			key,
-			`declares "${declared.join(',')}" while this app is built to request "${REQUESTED_SCOPES.join(',')}", ` +
-				'which is the same set the Factuarea backend requests. Asking for a different set makes Shopify show ' +
-				'the merchant a second consent screen when the backend authorises. Set this key to the list above, ' +
-				'and if the app really needs different permissions, change src/contract/constants.ts, the backend ' +
-				'adapter and shopify.app.toml together.',
+			`does not declare the permission set this app is built to request: ${difference.join(', and ')}. It ` +
+				`declares "${declared.join(',')}"; the set this app requests is "${REQUESTED_SCOPES.join(',')}", ` +
+				'which is the same set the Factuarea backend requests. Both authorisation legs run against the same ' +
+				'Shopify application, so a set that differs here either shows the merchant a second consent screen ' +
+				'when the backend authorises or leaves the backend holding a credential that cannot publish what it ' +
+				'was asked to publish. Set this key to the set above, and if the app really needs different ' +
+				'permissions, change src/contract/constants.ts, the backend adapter and shopify.app.toml together.',
 		);
 	}
 

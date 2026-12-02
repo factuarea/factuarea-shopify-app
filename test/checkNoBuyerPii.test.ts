@@ -19,6 +19,17 @@ import { scan } from '../scripts/check-no-buyer-pii.mjs';
  * even though it names every forbidden field, and a session record with a fifth
  * field — and asserts the exit codes a CI run depends on.
  *
+ * Two of the fixtures are the pair the permission expansion made necessary, and
+ * they pull in opposite directions on purpose. `types-with-persisted-grant.ts`
+ * keeps the granted permission set as a fifth field on the store record, which is
+ * the one new way the record could grow and the thing D12 forbids; it has to go
+ * red, by name. `persists-scope-identifiers.ts` writes all seven permission
+ * identifiers into durable calls, which is what the honest code does when it
+ * reports which permissions are missing; it has to stay green, because a
+ * permission identifier is configuration text and `read_customers` is not a
+ * buyer. A gate that got either one backwards would be useless in the direction
+ * that matters.
+ *
  * Both halves are exercised on purpose. `scan()` is used for the findings, so
  * that file, line and matched field are asserted rather than a substring of
  * stdout; the command line is spawned as a child process, because what CI
@@ -59,7 +70,9 @@ const GATE = path.join(ROOT, 'scripts', 'check-no-buyer-pii.mjs');
 const FIXTURES = path.join(ROOT, 'test', 'fixtures', 'buyer-pii');
 const PERSISTS_BUYER_FIELD = path.join(FIXTURES, 'persists-buyer-field.ts');
 const PERSISTS_NOTHING_PERSONAL = path.join(FIXTURES, 'persists-nothing-personal.ts');
+const PERSISTS_SCOPE_IDENTIFIERS = path.join(FIXTURES, 'persists-scope-identifiers.ts');
 const FIVE_FIELD_RECORD = path.join(FIXTURES, 'types-with-five-fields.ts');
+const PERSISTED_GRANT_RECORD = path.join(FIXTURES, 'types-with-persisted-grant.ts');
 const PUBLISHABLE_CODE = path.join(ROOT, 'src');
 const SESSION_RECORD = path.join(ROOT, 'src', 'contract', 'types.ts');
 
@@ -129,8 +142,22 @@ test('the gate reports a buyer object serialised straight to disk', () => {
 	assert.match(finding.reason, /Identity of a buyer/);
 });
 
-test('the fixture that must go red produces exactly the two findings it declares', () => {
-	assert.equal(scan(PERSISTS_BUYER_FIELD, SESSION_RECORD).length, 2);
+test('a buyer logged beside the permission set is still reported, and the permissions are not', () => {
+	// The counterpart of the green fixture, and what stops its zero from being
+	// vacuous: the same call shape, the same argument list, permission
+	// identifiers and a buyer in it. Exactly one of the three is a finding.
+	const findings = scan(PERSISTS_BUYER_FIELD, SESSION_RECORD);
+	const finding = at(findings, 2);
+
+	assert.equal(finding.line, lineOf(PERSISTS_BUYER_FIELD, "logger?.info('grant probed'"));
+	assert.equal(finding.match, 'email');
+	assert.match(finding.context, /^logger\.info\(/);
+	assert.equal(matches(findings, 'read_customers').length, 0);
+	assert.equal(matches(findings, 'write_products').length, 0);
+});
+
+test('the fixture that must go red produces exactly the three findings it declares', () => {
+	assert.equal(scan(PERSISTS_BUYER_FIELD, SESSION_RECORD).length, 3);
 });
 
 test('the command line exits 1 and prints file:line: field for the red fixture', () => {
@@ -143,7 +170,7 @@ test('the command line exits 1 and prints file:line: field for the red fixture',
 		`stdout does not name line ${expectedLine}:\n${stdout}`,
 	);
 	assert.match(stdout, /persists-buyer-field\.ts:\d+: customer/);
-	assert.match(stdout, /2 finding\(s\)/);
+	assert.match(stdout, /3 finding\(s\)/);
 });
 
 /* -------------------------------------------------------------------------- */
@@ -163,6 +190,29 @@ test('the command line exits 0 on the clean fixture and says so', () => {
 	const { status, stdout } = runGate(PERSISTS_NOTHING_PERSONAL, SESSION_RECORD);
 
 	assert.equal(status, 0, `the gate exited ${String(status)} on a file that persists nothing personal`);
+	assert.match(stdout, /0 findings/);
+});
+
+test('a permission identifier inside a durable write is not a finding', () => {
+	// The proposition this change adds. The set the app asks for went from two
+	// read permissions to seven, and five of the seven are writes; every surface
+	// added here — the permission block on the settings screen, the
+	// app/scopes_update receiver, the start-up probe — has a legitimate reason to
+	// write down which permissions are present and which are missing.
+	//
+	// `read_customers` is the hard case and the reason this test exists: a
+	// substring scanner turns it into `customer` and reports the honest code. The
+	// sweep matches whole identifiers, `_` is a word character, and so the token
+	// is `read_customers` and nothing else. The same argument covers
+	// `write_products` and `write_inventory`, whose words the vocabulary does not
+	// hold at all.
+	assert.deepEqual(scan(PERSISTS_SCOPE_IDENTIFIERS, SESSION_RECORD), []);
+});
+
+test('the command line exits 0 over the fixture that writes every permission identifier', () => {
+	const { status, stdout } = runGate(PERSISTS_SCOPE_IDENTIFIERS, SESSION_RECORD);
+
+	assert.equal(status, 0, `the gate exited ${String(status)} on a file that persists only permission identifiers`);
 	assert.match(stdout, /0 findings/);
 });
 
@@ -200,6 +250,42 @@ test('the command line exits 1 and prints the types: line the dossier quotes', (
 	assert.match(stdout, /3 finding\(s\)/);
 });
 
+test('keeping the granted scopes on the store record turns the gate red', () => {
+	// The specific fifth field this change makes tempting, and the one the
+	// write-scopes design forbids by name in D12: now that it asks for seven, keeping
+	// what a store granted so the screen can render it without asking is the
+	// obvious next thought. It costs a record the dossier no longer describes,
+	// and this is where that cost is charged.
+	const findings = scan(PERSISTS_NOTHING_PERSONAL, PERSISTED_GRANT_RECORD);
+
+	assert.equal(matches(findings, 'STORE_SESSION_FIELDS has 5 fields, expected 4').length, 1, JSON.stringify(findings));
+	for (const finding of findings) {
+		assert.equal(finding.kind, 'session-record');
+		assert.ok(finding.file.endsWith('types-with-persisted-grant.ts'), `the finding names ${finding.file}`);
+		assert.equal(finding.line, lineOf(PERSISTED_GRANT_RECORD, 'export const STORE_SESSION_FIELDS = ['));
+	}
+});
+
+test('the grant is reported BY NAME, so the message says which field is the one too many', () => {
+	// Naming it is the whole difference between a gate somebody can act on and a
+	// gate that says the count moved. A finding that reads "5 fields, expected 4"
+	// sends a reader to diff the list; one that reads `grantedScopes` sends them
+	// to D12.
+	const findings = scan(PERSISTS_NOTHING_PERSONAL, PERSISTED_GRANT_RECORD);
+
+	assert.equal(matches(findings, '"grantedScopes", which is outside the closed record').length, 1);
+	assert.equal(matches(findings, 'STORE_SESSION_FIELD_COUNT is declared 5, expected 4').length, 1);
+	assert.equal(findings.length, 3, JSON.stringify(findings));
+});
+
+test('the command line exits 1 and prints the grant field by name', () => {
+	const { status, stdout } = runGate(PERSISTS_NOTHING_PERSONAL, PERSISTED_GRANT_RECORD);
+
+	assert.equal(status, 1, `the gate exited ${String(status)} on a record that keeps the granted scopes`);
+	assert.match(stdout, /^types: STORE_SESSION_FIELDS names "grantedScopes", which is outside the closed record$/m);
+	assert.match(stdout, /3 finding\(s\)/);
+});
+
 test('the real session record still holds exactly the four expected fields', () => {
 	// The assertion the dossier and the customers/data_request answer both rest
 	// on, made against the file that ships rather than against a copy of it.
@@ -226,10 +312,14 @@ test('the command line exits 0 over src, which is what CI runs', () => {
 /* Walking, and the refusal to report a blind spot as clean                     */
 /* -------------------------------------------------------------------------- */
 
-test('scanning the fixture directory finds the two writes and nothing from the other files', () => {
+test('scanning the fixture directory finds the three writes and nothing from the other files', () => {
+	// The other files are the ones that must stay quiet under a WALK rather than
+	// under a single-file run: the fixture that names the whole vocabulary in
+	// comments, the one that writes every permission identifier, and the two
+	// record fixtures, which declare a list and call nothing.
 	const findings = scan(FIXTURES, SESSION_RECORD);
 
-	assert.equal(findings.length, 2);
+	assert.equal(findings.length, 3);
 	for (const finding of findings) {
 		assert.ok(finding.file.endsWith('persists-buyer-field.ts'), `unexpected finding in ${finding.file}`);
 	}

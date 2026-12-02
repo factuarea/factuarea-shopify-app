@@ -12,7 +12,7 @@
  * during an edit, or a section that answers with an assertion instead of with a
  * guarantee anyone can open.
  *
- * So two things are checked, and the second is the one that matters:
+ * So three things are checked, and the last two are the ones that matter:
  *
  *   1. All SEVEN sections are present, spelled exactly as enumerated below.
  *   2. Each section contains at least one Markdown link to a file or directory
@@ -21,30 +21,55 @@
  *      is a guarantee, and the difference is the whole point of the requirement
  *      (`spec.md`: each section "SHALL apuntar a la garantía del propio
  *      repositorio que lo sostiene y NO SHALL limitarse a una afirmación").
+ *   3. The minimization section NAMES every permission the app requests. The set
+ *      stopped being two read permissions and became seven, five of which write
+ *      into the merchant's store and none of which this deployment exercises
+ *      itself; the question the Level 2 review asks about each one is "why do you
+ *      have it and who uses it", and a permission the app asks for and the
+ *      dossier never mentions is the one that question lands on. Requested set
+ *      and document are therefore compared by a gate rather than by whoever
+ *      remembers to reread a long file after editing a constant.
  *
  * The seven are the seven the requirement enumerates, in that order, and they are
  * written here rather than derived from whatever headings the document happens to
  * carry. A gate that read its own expectations out of the file it checks would
- * pass any document, including an empty one.
+ * pass any document, including an empty one. The permissions of rule 3 come the
+ * other way round — out of the COMPILED constants, never out of the dossier —
+ * for the same reason: a set read from the document it is checked against would
+ * agree with the document whatever it said.
  *
  * ## Usage
  *
- *     node scripts/check-protected-data-dossier.mjs [dossier-path] [repo-root]
+ *     node scripts/check-protected-data-dossier.mjs [dossier-path] [repo-root] [constants-path]
  *
  * `dossier-path` defaults to `docs/PROTECTED-CUSTOMER-DATA.md` and `repo-root`
  * to the package root; links are resolved against the document and required to
- * land inside `repo-root`. Exit codes:
+ * land inside `repo-root`. `constants-path` is the module holding
+ * `REQUESTED_SCOPES` and defaults to the compiled build, the way the sibling
+ * manifest gate reads it; it is an argument so that the self-check can point the
+ * gate at a known set, as the other gates of this repository do. Exit codes:
  *
- *   - 0 — seven sections, every one of them anchored ("7 sections checked" is
+ *   - 0 — seven sections, every one of them anchored, and every requested
+ *     permission named ("7 sections checked" and the permission count are
  *     printed, so a run is never silent).
- *   - 1 — a section is missing, unanchored or points at something that is not
- *     there; or the dossier itself does not exist / cannot be read.
- *   - 2 — the gate could not run: the repository root is not a directory.
+ *   - 1 — a section is missing, unanchored, points at something that is not
+ *     there or does not name a requested permission; or the dossier itself does
+ *     not exist / cannot be read.
+ *   - 2 — the gate could not run: the repository root is not a directory, or the
+ *     requested permissions could not be read.
  *
  * A missing dossier is a FINDING and not a misconfiguration, for the same reason
  * the sibling manifest gate gives: the document is this gate's subject. Green has
  * to mean "the dossier covers its seven points", and a document that is not there
  * covers none of them.
+ *
+ * The compiled constants sit on the other side of that line, exactly as they do
+ * for the manifest gate: they are this gate's TOOLING, and `check:dossier` runs
+ * after `build` inside `verify`, so their absence means a step was skipped rather
+ * than that the dossier is wrong. That exits 2 and names the file. An EMPTY set
+ * exits 2 as well, because a set with nothing in it would make rule 3 check
+ * nothing and still print a clean run — "I could not see the permissions" must
+ * never reach a reader as "the dossier names them all".
  *
  * ## What counts as a link to a guarantee
  *
@@ -79,6 +104,12 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const DEFAULT_DOSSIER = path.join('docs', 'PROTECTED-CUSTOMER-DATA.md');
+
+/** Where the requested permissions live once `npm run build` has compiled them. */
+const DEFAULT_CONSTANTS = '../dist/src/contract/constants.js';
+
+/** The file the permissions are WRITTEN in, named when the dossier omits one. */
+const CONSTANTS_SOURCE = 'src/contract/constants.ts';
 
 const EXIT_OK = 0;
 const EXIT_FINDINGS = 1;
@@ -118,6 +149,20 @@ export const REQUIRED_SECTIONS = Object.freeze([
 	'6. Staff access and access logging',
 	'7. Incident response',
 ]);
+
+/**
+ * The section every requested permission has to be named in.
+ *
+ * It is the first of the seven, and not by accident: "what do you collect and
+ * why is that the minimum" is the question a permission answers, so a permission
+ * named anywhere else in the document would be an answer filed under the wrong
+ * question. Exported because the self-check asserts which section the rule is
+ * pointed at — moving the rule elsewhere is a decision, and a decision has to
+ * break something visible.
+ *
+ * @type {string}
+ */
+export const MINIMIZATION_SECTION = REQUIRED_SECTIONS[0] ?? '1. Data minimization';
 
 /* -------------------------------------------------------------------------- */
 /* Reading the document                                                        */
@@ -226,6 +271,29 @@ function linkTargets(body) {
 }
 
 /**
+ * Whether a body NAMES a permission — as a whole identifier, not as a substring.
+ *
+ * The boundaries are the rule, not decoration. Permission names nest inside one
+ * another by design (`write_orders` inside a hypothetical `write_orders_extra`,
+ * and Shopify does mint names that way), so a substring search would read a
+ * dossier as covering a permission it never mentions, which is the quiet way a
+ * gate like this stops working. `_` counts as part of an identifier, so the
+ * boundary is not the one a plain `\b` would give.
+ *
+ * The body handed here has already had its fenced blocks blanked, so a permission
+ * that appears only inside a code sample does not count — same rule as for links,
+ * and for the same reason: an example is not an answer.
+ *
+ * @param {string} body
+ * @param {string} scope
+ * @returns {boolean}
+ */
+function namesScope(body, scope) {
+	const escaped = scope.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+	return new RegExp(`(?<![A-Za-z0-9_])${escaped}(?![A-Za-z0-9_])`).test(body);
+}
+
+/**
  * Resolves a link target to a repository path, or explains why it is not one.
  *
  * @param {string} target
@@ -261,21 +329,33 @@ function repositoryTarget(target, documentDir, repoRoot) {
  * @typedef {{ kind: 'missing-section', section: string }} MissingSection
  * @typedef {{ kind: 'unanchored-section', section: string }} UnanchoredSection
  * @typedef {{ kind: 'broken-link', section: string, target: string }} BrokenLink
- * @typedef {Unreadable | MissingSection | UnanchoredSection | BrokenLink} Finding
+ * @typedef {{ kind: 'unnamed-scope', section: string, scope: string }} UnnamedScope
+ * @typedef {Unreadable | MissingSection | UnanchoredSection | BrokenLink | UnnamedScope} Finding
  */
 
 /**
- * Checks a dossier against the seven required sections and the link rule.
+ * Checks a dossier against the seven required sections, the link rule and the
+ * permissions the app requests.
  *
  * @param {string} dossierPath file to read
  * @param {string} repoRoot links are resolved against this directory
+ * @param {readonly string[]} requestedScopes every one of these has to be named
+ *   in the minimization section; the caller reads them from the frozen contract,
+ *   never from the document being checked
  * @returns {Finding[]} empty when the dossier holds up
- * @throws {GateConfigurationError} when `repoRoot` is not a directory
+ * @throws {GateConfigurationError} when `repoRoot` is not a directory, or when
+ *   the requested permissions are absent or empty
  */
-export function checkDossier(dossierPath, repoRoot) {
+export function checkDossier(dossierPath, repoRoot, requestedScopes) {
 	const root = path.resolve(repoRoot);
 	if (!existsSync(root) || !statSync(root).isDirectory()) {
 		throw new GateConfigurationError(`the repository root ${repoRoot} is not a directory, so no link can be resolved.`);
+	}
+	if (!Array.isArray(requestedScopes) || requestedScopes.length === 0) {
+		throw new GateConfigurationError(
+			'the declared permission set is empty, so the minimization section would be checked against nothing ' +
+				`and a clean run would mean nothing. Check REQUESTED_SCOPES in ${CONSTANTS_SOURCE}.`,
+		);
 	}
 
 	let text;
@@ -327,6 +407,22 @@ export function checkDossier(dossierPath, repoRoot) {
 		}
 	}
 
+	// The permission rule, in a pass of its own so that its findings come after
+	// the section ones and a reader meets them in the order they can act on them.
+	//
+	// It runs only when the minimization section EXISTS. When it does not, the
+	// answer is "write the section", already reported above; adding one finding
+	// per permission on top would bury the one that can be acted on under a list
+	// of consequences of it.
+	const minimization = byHeading.get(MINIMIZATION_SECTION);
+	if (minimization !== undefined) {
+		for (const scope of requestedScopes) {
+			if (!namesScope(minimization.body, String(scope))) {
+				findings.push({ kind: 'unnamed-scope', section: MINIMIZATION_SECTION, scope: String(scope) });
+			}
+		}
+	}
+
 	return findings;
 }
 
@@ -353,6 +449,13 @@ export function formatFinding(finding, dossierSite) {
 			);
 		case 'broken-link':
 			return `${dossierSite}: section "## ${finding.section}" links to ${finding.target}, which does not exist.`;
+		case 'unnamed-scope':
+			return (
+				`${dossierSite}: section "## ${finding.section}" does not name the requested permission ` +
+				`\`${finding.scope}\`, which the app asks the merchant for (REQUESTED_SCOPES in ${CONSTANTS_SOURCE}). ` +
+				'Name it there with the reason it is requested and who exercises it — that is the question the ' +
+				'Level 2 review asks about every permission, and it asks it first about the ones nobody explained.'
+			);
 		default: {
 			/** @type {never} */
 			const exhaustive = finding;
@@ -365,45 +468,89 @@ export function formatFinding(finding, dossierSite) {
 /* Entry point                                                                 */
 /* -------------------------------------------------------------------------- */
 
+/**
+ * Loads the permissions the app requests, from the COMPILED constants.
+ *
+ * `check:dossier` runs after `build` inside `verify`, so the compiled tree is
+ * there by the time this runs. When it is not, that is a runner problem: it
+ * exits 2 saying so, never 0, because "I could not read what the app requests"
+ * is not "the dossier names everything it requests".
+ *
+ * @param {string} modulePath file to import — absolute, or relative to the CWD
+ * @returns {Promise<readonly string[]>}
+ * @throws {GateConfigurationError}
+ */
+async function loadRequestedScopes(modulePath) {
+	const resolved = path.resolve(modulePath);
+	let module;
+	try {
+		module = await import(pathToFileURL(resolved).href);
+	} catch (error) {
+		const reason = error instanceof Error ? error.message : String(error);
+		throw new GateConfigurationError(
+			`cannot load the declared permission set at ${path.relative(process.cwd(), resolved) || resolved}: ` +
+				`${reason}. Run \`npm run build\` first; \`verify\` does that for you.`,
+		);
+	}
+
+	const scopes = module.REQUESTED_SCOPES;
+	if (!Array.isArray(scopes)) {
+		throw new GateConfigurationError(
+			`${path.relative(process.cwd(), resolved) || resolved} does not export REQUESTED_SCOPES as a list. ` +
+				`Check ${CONSTANTS_SOURCE}.`,
+		);
+	}
+	return scopes.map((scope) => String(scope));
+}
+
 const HELP_TEXT = `Protected Customer Data dossier gate.
 
-  node check-protected-data-dossier.mjs [dossier-path] [repo-root]
+  node check-protected-data-dossier.mjs [dossier-path] [repo-root] [constants-path]
 
-Checks that the Level 2 dossier carries its seven '## ' sections and that each
-one links to a file or directory of this repository that exists on disk.
+Checks that the Level 2 dossier carries its seven '## ' sections, that each one
+links to a file or directory of this repository that exists on disk, and that the
+minimization section names every permission the app requests.
 
 The seven, spelled exactly:
 ${REQUIRED_SECTIONS.map((section) => `  ## ${section}`).join('\n')}
 
-'dossier-path' defaults to ${DEFAULT_DOSSIER} and 'repo-root' to the package
-root. Exit codes: 0 complete, 1 findings or dossier missing, 2 the gate could
-not run.
+'dossier-path' defaults to ${DEFAULT_DOSSIER}, 'repo-root' to the package root
+and 'constants-path' to the compiled ${DEFAULT_CONSTANTS}. Exit codes: 0 complete,
+1 findings or dossier missing, 2 the gate could not run (bad repository root, or
+no readable permission set).
 `;
 
 /**
  * @param {string[]} argv
- * @returns {number}
+ * @returns {Promise<number>}
  */
-function main(argv) {
+async function main(argv) {
 	if (argv.includes('--help') || argv.includes('-h')) {
 		process.stdout.write(HELP_TEXT);
 		return EXIT_OK;
 	}
 
 	const positional = argv.filter((argument) => !argument.startsWith('-'));
-	if (positional.length > 2) {
-		process.stderr.write('protected-data-dossier gate: expected at most a dossier path and a repository root.\n');
+	if (positional.length > 3) {
+		process.stderr.write(
+			'protected-data-dossier gate: expected at most a dossier path, a repository root and a constants path.\n',
+		);
 		return EXIT_MISCONFIGURED;
 	}
 	const dossierPath = positional[0] ?? DEFAULT_DOSSIER;
 	const repoRoot = positional[1] ?? path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+	const constantsPath =
+		positional[2] ?? fileURLToPath(new URL(DEFAULT_CONSTANTS, import.meta.url));
 
 	const site = path.relative(process.cwd(), path.resolve(dossierPath)) || dossierPath;
 
+	/** @type {readonly string[]} */
+	let requestedScopes;
 	/** @type {Finding[]} */
 	let findings;
 	try {
-		findings = checkDossier(dossierPath, repoRoot);
+		requestedScopes = await loadRequestedScopes(constantsPath);
+		findings = checkDossier(dossierPath, repoRoot, requestedScopes);
 	} catch (error) {
 		if (error instanceof GateConfigurationError) {
 			process.stderr.write(`protected-data-dossier gate: ${error.message}\n`);
@@ -413,8 +560,12 @@ function main(argv) {
 	}
 
 	if (findings.length === 0) {
+		// Both counts are DERIVED, so that narrowing what is compared narrows the
+		// claim with it: a gate that printed a number it had written down could
+		// print it while checking nothing.
 		process.stdout.write(
-			`protected-data-dossier gate: ${REQUIRED_SECTIONS.length} sections checked in ${site}, all present and anchored.\n`,
+			`protected-data-dossier gate: ${REQUIRED_SECTIONS.length} sections checked in ${site}, all present and ` +
+				`anchored, and ${requestedScopes.length} requested permission(s) named in "## ${MINIMIZATION_SECTION}".\n`,
 		);
 		return EXIT_OK;
 	}
@@ -424,7 +575,8 @@ function main(argv) {
 	}
 	process.stdout.write(
 		`protected-data-dossier gate: ${findings.length} finding(s). The Level 2 review reads this document; ` +
-			'a section that is absent, or that answers without pointing at a guarantee, is what gets it sent back.\n',
+			'a section that is absent, that answers without pointing at a guarantee, or that leaves a requested ' +
+			'permission unmentioned, is what gets it sent back.\n',
 	);
 	return EXIT_FINDINGS;
 }
@@ -432,5 +584,5 @@ function main(argv) {
 const invokedPath = process.argv[1];
 const isEntryPoint = invokedPath !== undefined && import.meta.url === pathToFileURL(invokedPath).href;
 if (isEntryPoint) {
-	process.exitCode = main(process.argv.slice(2));
+	process.exitCode = await main(process.argv.slice(2));
 }

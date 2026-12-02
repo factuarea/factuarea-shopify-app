@@ -60,11 +60,90 @@ import { InstallStateRejected } from '../contract/errors.js';
  * added this Map moves to shared storage. The session store has the same
  * property for the same reason, and the two move together.
  *
- * Expired entries are swept lazily on every issue rather than by a timer: the
- * map only grows when someone starts an authorisation, so the moment there is
- * something new to clean up is the moment something new was added. A background
- * timer would keep the process awake to tidy a map that is empty most of the
- * time.
+ * Expired entries are swept lazily on every mint rather than by a timer: the
+ * moment there is something new to clean up is the moment something new was
+ * added. A background timer would keep the process awake to tidy a map that is
+ * empty most of the time.
+ *
+ *
+ * ## THE NUMBER OF LIVE STATES IS CAPPED, and this is what the cap costs
+ *
+ * Until recently, minting a state required a valid browser-request signature from
+ * Shopify: the map could only be grown by traffic Shopify itself had launched.
+ * `design.md` D11, correction D-E127.7, changed that. The re-authorisation link
+ * is clicked by the MERCHANT, so it carries no signature, and the install entry
+ * point answers an unsigned arrival by normalising the domain and redirecting to
+ * the permission screen with a freshly minted state
+ * (`src/oauth/installEntry.ts`). `GET /auth?shop=<store>` now mints, and anyone
+ * can send it.
+ *
+ * That opens nothing else. The return leg still demands a valid signature and
+ * still spends the state (`src/oauth/callback.ts`), and the unsigned path answers
+ * an installed store and a store nobody has heard of identically, so it is not an
+ * oracle either. What it opens is a MEMORY cost: a flood of unsigned arrivals
+ * would grow this map for ten minutes, and a sweep that removes only what has
+ * EXPIRED removes nothing at all while the flood is still inside that window.
+ *
+ * So the map is bounded, by {@link INSTALL_STATE_MAX_PENDING}. On every mint:
+ * sweep what has expired and, if the map is still full, drop the OLDEST entries
+ * until there is room.
+ *
+ * THE COST IS REAL AND IS WRITTEN HERE RATHER THAN DISCOVERED. Under a flood, a
+ * LEGITIMATE state can be dropped before its ten minutes are up. That merchant's
+ * return is then refused and they have to open the app again — which is the same
+ * failure this module already produces for a state that expired or for a process
+ * that restarted mid-install. It fails CLOSED: a refused install, never a
+ * credential stored without a check. And the refusal is deliberately the SAME one
+ * an unknown value gets, because a distinguishable message would confirm to
+ * whoever caused the flood that it had worked.
+ *
+ * REFUSING TO MINT once the cap is reached was the alternative, and it is still
+ * the worse one — but the margin is smaller than an earlier version of this
+ * paragraph claimed, and the measurement is worth writing down rather than
+ * rediscovering under load.
+ *
+ * WHAT IS NOT TRUE is that evicting "degrades the service for one install at a
+ * time". At the cap, every single mint evicts exactly one entry — the oldest — so
+ * a legitimate state survives for {@link INSTALL_STATE_MAX_PENDING} divided by the
+ * sustained mint rate. Ten thousand entries at ~167 arrivals per second, which is
+ * 10 000 inside one minute, leaves a legitimate state alive for about SIXTY
+ * SECONDS: far less than the ten minutes a merchant is given to read a permission
+ * screen and decide. So a SUSTAINED flood at that rate does not cost one install,
+ * it costs EVERY install and every re-authorisation for as long as it lasts,
+ * because no state survives long enough to be returned with. The merchant sees a
+ * refused install and has to open the app again, which is the same failure an
+ * expired state produces, and it is a CLOSED one: no credential is stored without
+ * a check.
+ *
+ * WHAT IS TRUE, and what still decides it, is the THRESHOLD. Refusing to mint
+ * denies everybody the moment the map is full, whatever the rate and however
+ * briefly. Evicting denies nobody until the sustained rate exceeds
+ * {@link INSTALL_STATE_MAX_PENDING} divided by the length of a consent screen —
+ * about seventeen mints per second here — and below that line it is free. The
+ * difference is where the cliff is, not whether there is one.
+ *
+ * THE REAL MITIGATION IS NOT IN THIS FILE, and pretending otherwise is how a
+ * memory bound gets mistaken for a defence. A cap bounds what one process HOLDS;
+ * it does not slow anybody down, and the request that causes the flood is still
+ * served. What stops a flood is a rate limit at the edge in front of this
+ * deployment, and that is not in this repository.
+ *
+ * The OLDEST is also, IN PRACTICE, the entry closest to expiring: every state
+ * carries the same lifetime, so states minted in order expire in order. That is a
+ * property of the normal case and NOT a guarantee, because the clock is a
+ * parameter ({@link Clock}) and because `Date.now()` can move backwards across a
+ * step adjustment — so a later insertion can carry an earlier expiry. Nothing here
+ * relies on it: {@link purgeExpired} walks the WHOLE map and compares each entry's
+ * own expiry, and the eviction only needs "some live entry" rather than "the one
+ * that would have expired first". Cutting that walk short at the first entry that
+ * has not expired would be an optimisation bought against a guarantee this module
+ * does not have, and the entries it would then leak are the ones nothing else ever
+ * looks at again.
+ *
+ * What this is NOT is a rate limit. It bounds what one process HOLDS; it does not
+ * slow anybody down, and the request that causes the flood is still served. A
+ * limit on the requests themselves belongs at the edge in front of this
+ * deployment, and it is not in this repository.
  */
 
 /**
@@ -78,6 +157,30 @@ import { InstallStateRejected } from '../contract/errors.js';
  * good.
  */
 export const INSTALL_STATE_TTL_MS = 10 * 60 * 1000;
+
+/**
+ * How many pending states are held at once.
+ *
+ * Ten thousand, and the number is a MEMORY BOUND rather than a traffic estimate.
+ * One entry is a 43-character key, a shop domain and a timestamp, which with the
+ * map's own per-entry overhead is on the order of 300 bytes — so the map at its
+ * cap is about 3 MB, a figure this process does not notice and that no volume of
+ * unsigned traffic can push past. Before the cap the same traffic had no bound at
+ * all.
+ *
+ * It is set high enough that nothing real ever reaches it: ten thousand consent
+ * screens open at the same moment, inside one ten-minute window, is orders of
+ * magnitude above this app's entire installed base. A legitimate state is
+ * therefore only ever evicted by a flood of ten thousand unsigned arrivals landing
+ * inside one merchant's consent window. Lowering it makes that flood cheaper;
+ * raising it buys resilience against a flood that is already implausible, and
+ * every mint pays for it by sweeping a larger map.
+ *
+ * Exported because a cap nobody can read is a cap nobody can reason about, and
+ * because `test/installState.test.ts` asserts the policy against it rather than
+ * against a number copied out of here.
+ */
+export const INSTALL_STATE_MAX_PENDING = 10_000;
 
 /** Bytes of entropy per state. 256 bits, from the platform CSPRNG. */
 const STATE_ENTROPY_BYTES = 32;
@@ -105,15 +208,46 @@ const pendingInstalls = new Map<string, PendingInstall>();
 /**
  * Drop every state whose lifetime has run out.
  *
- * Called on each issue. Cheap, because the map holds one entry per install in
- * flight and installs are rare, and it is what keeps an abandoned consent screen
- * from leaving a live entry behind for the rest of the process's life.
+ * Called on each mint, and it is what keeps an abandoned consent screen from
+ * leaving a live entry behind for the rest of the process's life. Its cost is one
+ * pass over the map, which {@link INSTALL_STATE_MAX_PENDING} is what bounds: the
+ * sweep used to be cheap because installs are rare, and it is now cheap because
+ * there is a ceiling on how much there can be to sweep.
  */
 function purgeExpired(now: number): void {
 	for (const [value, pending] of pendingInstalls) {
 		if (pending.expiresAt <= now) {
 			pendingInstalls.delete(value);
 		}
+	}
+}
+
+/**
+ * Drop the OLDEST states until one more will fit.
+ *
+ * Runs after {@link purgeExpired}, so it only ever reaches entries that are still
+ * alive — which is the whole reason the order of the two is fixed: sweeping first
+ * means the normal case never evicts anything, and the eviction is what happens
+ * only when a cap-full map of LIVE states is asked for one more.
+ *
+ * The map preserves insertion order, so its first key is its oldest entry and —
+ * in the normal case, every state carrying the same lifetime — also the one
+ * closest to expiring. That last part is a tendency and not a guarantee: the clock
+ * is injected and can move backwards, so insertion order is not strictly expiry
+ * order. It does not need to be. What this function needs is only that it drops
+ * SOME live entry to make room, and the oldest is the one with the least remaining
+ * value on any ordering worth having.
+ *
+ * Deleting through the key iterator is safe: a `Map` iterator tolerates deletion
+ * of entries it has already yielded, and the loop stops the moment there is room.
+ */
+function evictOldestUntilThereIsRoom(): void {
+	for (const oldest of pendingInstalls.keys()) {
+		if (pendingInstalls.size < INSTALL_STATE_MAX_PENDING) {
+			return;
+		}
+
+		pendingInstalls.delete(oldest);
 	}
 }
 
@@ -128,12 +262,18 @@ function purgeExpired(now: number): void {
  * is what keeps the two sides of the rule from drifting. A mistake here fails
  * closed, which is the acceptable direction.
  *
+ * Minting NEVER fails for want of room: what has expired is swept and, if the map
+ * is still at {@link INSTALL_STATE_MAX_PENDING}, the oldest live entries are
+ * dropped until this one fits. The reasoning, and what that costs the merchant
+ * whose state is dropped, is in the header of this file.
+ *
  * @returns The state value to put in the authorisation URL.
  */
 export function issueInstallState(shop: string, now: Clock = Date.now): string {
 	const issuedAt = now();
 
 	purgeExpired(issuedAt);
+	evictOldestUntilThereIsRoom();
 
 	const value = randomBytes(STATE_ENTROPY_BYTES).toString('base64url');
 

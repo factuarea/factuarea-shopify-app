@@ -26,7 +26,16 @@ import { ShopDomainRejected } from '../contract/errors.js';
  *     `ShopifyOAuthAdapter::REQUIRED_SCOPES`. Both legs run against the same
  *     application, so a list that differed here would make the backend's leg ask
  *     the merchant for consent a second time — the exact experience the two-leg
- *     design exists to avoid.
+ *     design exists to avoid. Since the outbound lane publishes back into the
+ *     merchant's store, that list is now SEVEN permissions — two to read and five
+ *     to write — and this file did not have to learn one of them: it holds no list
+ *     of its own and never has. Reading them from the validated configuration
+ *     would not be a second source either, because `loadConfig()` checks
+ *     `SHOPIFY_SCOPES` against the frozen set and hands the FROZEN SET back
+ *     (`../config/env.js`, `readScopes`); it would be a longer way to reach the
+ *     same constant. Widening is therefore an edit to the contract and nothing
+ *     else, which is the point: the decision is taken where the written
+ *     justification for each permission lives, not here.
  *   - the RETURN ADDRESS is the app's public base joined to
  *     `ROUTES.oauthCallback`, never a literal path. That same value is registered
  *     in the Partner Dashboard and written into `shopify.app.toml`; Shopify
@@ -36,6 +45,23 @@ import { ShopDomainRejected } from '../contract/errors.js';
  *   - the STATE is the single-use value minted by `../security/installState.js`,
  *     which is what makes the return leg provably the continuation of this
  *     request and not a query string somebody assembled by hand.
+ *
+ *
+ * ## The separator is a comma, and Shopify is not flexible about it
+ *
+ * The permissions travel as ONE parameter holding the whole list, comma
+ * separated. The OAuth2 convention most libraries assume is a SPACE, and Shopify
+ * does not take it: a space-separated list arrives as a single unknown permission
+ * name, and the merchant is shown a consent screen asking for a permission that
+ * does not exist, or no screen at all. Nothing here would report it — the failure
+ * happens in the merchant's browser, on the first screen they ever see of this
+ * app.
+ *
+ * `URLSearchParams` percent-encodes the separator as `%2C`, which is the comma and
+ * decodes back to one; what must never appear between two permission names in the
+ * composed query is a `+` or a `%20`. Going from two permissions to seven does not
+ * change that rule and did not break it: `test/authorizeUrl.test.ts` asserts the
+ * separator against the RAW query string, because the parsed value cannot show it.
  *
  *
  * ## Why the shop domain is checked here as well

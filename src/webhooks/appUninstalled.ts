@@ -12,8 +12,8 @@ import { WEBHOOK_ACCEPTED_RESPONSE, type WebhookHandler } from './complianceGuar
  * Shopify makes three topics mandatory for every public app —
  * `customers/data_request`, `customers/redact` and `shop/redact` — and this is
  * not one of them (`COMPLIANCE_WEBHOOK_ROUTES` in `../contract/constants.js`
- * names the three; `WEBHOOK_ROUTES` names those three plus this one). Nobody
- * fails a review for omitting it.
+ * names the three; `WEBHOOK_ROUTES` names those three plus this one and the
+ * scope-change notice). Nobody fails a review for omitting it.
  *
  * What is failed for is the reinstall test, and this notice is what makes that
  * test mean anything. The review opens an app that a merchant has already
@@ -51,7 +51,7 @@ import { WEBHOOK_ACCEPTED_RESPONSE, type WebhookHandler } from './complianceGuar
  * ## Everything that guards this receiver has already happened
  *
  * This module is a pure handler behind `guardComplianceWebhook`
- * (`./complianceGuard.js`), which is the single gate all four webhook routes
+ * (`./complianceGuard.js`), which is the single gate all five webhook routes
  * pass through and the only thing that emits
  * `STATUS.complianceWebhookRejected`. By the time this function is called the
  * guard has read the raw bytes through `readRawBody`, verified them against the

@@ -46,16 +46,29 @@ where it happens.
 
 ### The app accessing a store
 
-Every call this app makes to Shopify on behalf of a store is recorded. There is
-exactly one such call, and its purpose is enumerated in one file — the query
+**Every access originated by the embedded settings screen is recorded**, and that
+screen is the only emitter of an access record
+([`src/ui/embedded.ts`](../src/ui/embedded.ts)). There is exactly one query
+document it can run, and its purpose is enumerated in one file — the query
 documents in [`src/admin/documents.ts`](../src/admin/documents.ts) — so "what
 was it for" is answerable without interpretation.
+
+**One access is deliberately not recorded, and it is named here rather than left
+to be found.** The credential probe of the authorisation entry point sends that
+same query, against the same store, on every signed launch that finds a stored
+session, and it writes no line. Its own docblock states the reason: *"it does not
+log. There is nothing here worth a line that would not also carry a shop domain
+into an operational log on every launch"*
+([`src/oauth/installEntry.ts`](../src/oauth/installEntry.ts)). What it reads is
+the same three fields as the recorded access — the store's own name, its permanent
+domain and the permissions that installation was granted — so the missing line
+widens nothing that is read, and none of the three is personal data of a buyer.
 
 Each record carries four things and a result:
 
 | Field | Example content |
 | --- | --- |
-| Who or what | The app process, and, when the call was triggered by a merchant opening the embedded screen, the store asserted by the verified session token — never the shop parameter the client sent ([`src/security/sessionToken.ts`](../src/security/sessionToken.ts)) |
+| Who or what | The embedded settings screen, together with the store asserted by the verified session token — never the shop parameter the client sent ([`src/security/sessionToken.ts`](../src/security/sessionToken.ts)) |
 | When | The instant of the call |
 | Which store | The permanent `<store>.myshopify.com` domain |
 | What for | The name of the query document being run |

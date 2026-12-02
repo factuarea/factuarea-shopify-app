@@ -1,0 +1,26 @@
+# Fixture: an app manifest the gate must pass.
+#
+# The manifest is in the frozen scope of `check:english` because it carries text
+# a person reads — the application name, the handle and the comments that explain
+# why each block is what it is — and because its permission identifiers are the
+# thing somebody would be tempted to explain in Spanish while adding five of them.
+#
+# This is the positive half of the pair; the negative half is `spanish.toml`. A
+# gate that reports neither, or both, is not measuring anything.
+
+name = "Factuarea"
+handle = "factuarea"
+application_url = "https://example.invalid"
+
+[access_scopes]
+# Seven permissions: two reads that build the invoice, five writes that publish
+# catalogue, price, stock, fulfilment with its tracking and the refund of an
+# accepted return. Every one of them is exercised by the Factuarea backend, which
+# authorises against this same application.
+scopes = "read_orders,read_customers,write_products,write_inventory,write_merchant_managed_fulfillment_orders,write_third_party_fulfillment_orders,write_orders"
+
+[[webhooks.subscriptions]]
+# Not a compliance topic: it tells the app that the merchant changed what this
+# application is allowed to do.
+topics = ["app/scopes_update"]
+uri = "/webhooks/app/scopes-update"

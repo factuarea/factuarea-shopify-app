@@ -25,6 +25,24 @@ is a task of this change**:
 | Submitting each of the two reviews | A maintainer |
 | Reviewing them | Shopify, on its own schedule |
 | Publishing the listing once approved | A maintainer |
+| **Publishing the version whose permission set widened to seven** | A maintainer |
+| **Re-submitting the Protected Customer Data dossier, if Shopify asks for it again** | A maintainer, once Shopify says so |
+
+The last two arrived with the widening of the permission set, and they are human
+tasks for the same reason as the rest: **no file in this repository can perform
+them and no command can prove they happened.** Two things are worth stating
+plainly about them, because both are easy to assume.
+
+**No calendar is promised for either.** Publishing the widened version puts it
+back in a queue whose length nobody here sets. Whether widening a permission set
+that adds **no** personal data reopens the Level 2 approval is not written down
+anywhere that binds Shopify: the dossier is updated regardless, and if a
+re-review is asked for it is answered, but nothing in this repository can predict
+it and nothing here should pretend to.
+
+**The order around them is not free.** The package has to be deployed before the
+manifest is published, and the installed base is affected the moment it is — see
+section 4 and [`RE-AUTHORISATION.md`](RE-AUTHORISATION.md).
 
 They are excluded on purpose, and the reason is one sentence: **none of them is
 verifiable by whoever would carry it out.** A task that says "register the app" is
@@ -66,9 +84,12 @@ absent. No status code anywhere says why.
 
 ## 3. What the App Store reviewers test explicitly
 
-Four things. Each one is a property of this repository rather than a promise, and
-each is stated below with what proves it, so that a rejection can be checked
-against a command instead of against a memory.
+Four things, plus one question that the widened permission set brings with it.
+Each of the four is a property of this repository rather than a promise, and each
+is stated below with what proves it, so that a rejection can be checked against a
+command instead of against a memory. The question is section 3.5, and it is not
+tested by anybody — it is asked, and the cost of not having answered it before it
+is asked is a review round.
 
 ### 3.1 The authorisation is the first thing that happens — including on a reinstall
 
@@ -82,9 +103,15 @@ the shop domain, mints a single-use state and answers with the redirect, with
 nothing of its own before it. Two independent paths cover the reinstall: the
 uninstall notice deletes the store session, and — because that notice can be lost,
 retried and expired — the entry point revalidates a stored credential before
-serving anything and authorises again when it does not hold. It is
+serving anything and authorises again when it does not hold — and it does the same
+when the credential is alive but the permissions granted no longer cover what the
+app declares. It is
 [`src/oauth/installEntry.ts`](../src/oauth/installEntry.ts), asserted by
-`test/installEntry.test.ts` over the four cases the review walks.
+`test/installEntry.test.ts`, which walks every path this entry point answers on:
+the install, the reinstall through each of the two paths, a launch whose signature
+does not verify, a short grant, and an arrival the merchant started — and asserts
+on each of them that the answer is a redirect or a rejection with an empty body,
+never a screen of this app's own.
 
 ### 3.2 The app loads embedded in the Shopify admin
 
@@ -148,12 +175,84 @@ Two failure modes worth knowing, because both look like a wrong status code:
   address the router does not serve, Shopify calls it, gets 404, and the reviewer
   records that the endpoint does not answer 401 — because a 404 is not a 401. The
   [manifest gate](../scripts/check-app-manifest.mjs) exists for exactly this and
-  compares the three addresses against the frozen routes.
+  compares **every** declared address against the frozen routes, in both
+  directions — a topic the manifest declares that the code does not serve is as
+  broken as the reverse.
 - **A parsed body breaks the signature.** The digest is computed over the raw bytes.
   Any middleware that parses the body first destroys them, and the signature then
   fails to verify without producing any error at all. The raw body reader
   ([`src/webhooks/rawBody.ts`](../src/webhooks/rawBody.ts)) is a single piece the
   router uses before anything else parses anything.
+
+### 3.5 Why an app that mutates nothing asks for five write permissions
+
+This is not one of the four above. Nobody hits an endpoint to check it. It is the
+question a reviewer forms while reading the permission list, and it comes back as
+a round when the submission does not answer it first.
+
+**The question, as a reviewer would put it.** The app requests `write_products`,
+`write_inventory`, `write_merchant_managed_fulfillment_orders`,
+`write_third_party_fulfillment_orders` and `write_orders`. Nothing in the
+submitted code writes a product, a stock level, a fulfilment or a refund. A
+public app asking for permissions it does not use is the classic finding, and on
+the face of it this is one.
+
+**The answer, in the order it should be given.**
+
+1. **There is exactly one Shopify application, and it has two authorisation
+   legs.** One client id, one client secret, two registered callback URLs: this
+   app's, and the Factuarea backend's. Both legs authorise the **same**
+   application against the **same** store, which is why the declared set has to
+   be the same on both sides — a set that differs shows the merchant a second
+   consent screen, and in the write direction it leaves the backend holding a
+   credential that cannot publish what it was asked to publish. The app's leg
+   always asks for all seven; the backend's leg asks for the part of that set the
+   merchant's Factuarea account uses (the two reads when the account only
+   invoices the store's orders), and never for anything outside it, so Shopify
+   has nothing new to ask on the second leg.
+2. **The leg that submits is not the leg that writes.** This app obtains the
+   token, serves the embedded settings screen and answers its five webhooks. Its
+   entire use of the Admin API is a single query per screen load
+   ([`../src/admin/documents.ts`](../src/admin/documents.ts)) which asks for the
+   store's name, its permanent domain and which permissions the store has
+   granted. The inventory of documents this app sends has one element, and it is
+   enumerable in one place precisely so that this claim can be checked rather
+   than believed.
+3. **The Factuarea backend connector is what exercises them**, from its own
+   deployment, with the token this application obtains: publishing the catalogue
+   and its prices, publishing available stock, publishing the preparation and the
+   shipment with its tracking for orders the merchant serves from their own
+   locations, the same for orders assigned to an external logistics operator, and
+   publishing the refund of an accepted return. One permission per one of those
+   things, and no permission without one.
+4. **Each permission has its reason and its consumer written down in two
+   places**, on purpose, because the two have different readers: next to the set
+   itself in [`../src/contract/constants.ts`](../src/contract/constants.ts)
+   (`SCOPE_JUSTIFICATIONS`), read by whoever writes code, and in
+   [`PROTECTED-CUSTOMER-DATA.md`](PROTECTED-CUSTOMER-DATA.md), read by whoever
+   reviews. A gate of this repository
+   ([`../scripts/check-scope-justification.mjs`](../scripts/check-scope-justification.mjs))
+   fails on a requested permission with no justification and on a justification
+   left behind for a permission that is no longer requested.
+5. **Three permissions were deliberately not requested**, and saying so is
+   part of the answer: `write_assigned_fulfillment_orders`, because it is the
+   permission of apps that **are** the assigned fulfilment service and Factuarea
+   is not one; `read_products`, because writing products already carries the
+   read the catalogue push needs; and `read_locations`, because `write_inventory`
+   already carries the read of the store's locations that the warehouse mapping
+   uses.
+
+**What not to answer.** Do not say the app "may write in the future". It does not
+and it is not going to; the future tense turns a precise arrangement into a
+vague intention and invites a follow-up. Do not offer to reduce the set either:
+each write permission is required by exactly one thing Factuarea publishes, and
+dropping one leaves that one thing permanently unpublished for every store,
+after the whole installed base has already been asked to consent once.
+
+If the reviewer asks for a demonstration of the use, the honest answer is that
+the use lives in another deployment of the same application and can be shown
+there. That risk is declared rather than hidden: it is the one part of this
+section nothing in this repository can settle by itself.
 
 ---
 
@@ -173,12 +272,45 @@ Two failure modes worth knowing, because both look like a wrong status code:
 - [ ] **The manifest and the code agree.**
       [`scripts/check-app-manifest.mjs`](../scripts/check-app-manifest.mjs)
       (`npm run check:manifest`) compares the requested permissions, the pinned API
-      version and the three compliance addresses. It also fails when the manifest is missing or unreadable, rather
+      version and the address of **every** declared webhook topic — the three
+      compliance ones and the two application-lifecycle ones alike — in both
+      directions, exactly as section 3.4 says. A clean run prints what it checked:
+      *"7 points checked (requested permissions, Admin API version, 5 webhook
+      addresses)"*. It also fails when the manifest is missing or unreadable, rather
       than passing over a reference it cannot see.
-- [ ] **Only two permissions are requested**, both read-only. Asking for more than is
-      used delays a public app's review and frightens the merchant on the install
-      screen; asking for a write permission this app never exercises would have to
-      be justified and could not be.
+- [ ] **Seven permissions are requested, and every one of them is justified in
+      writing.** Two read and five write.
+      [`scripts/check-scope-justification.mjs`](../scripts/check-scope-justification.mjs)
+      (`npm run check:scope-justification`) fails on a permission with no written
+      reason and on a reason left behind for a permission no longer requested.
+      Asking for more than is used still delays a public app's review and still
+      frightens the merchant on the install screen, which is why
+      `write_assigned_fulfillment_orders`, `read_products` and `read_locations`
+      are deliberately absent. The answer to give when the reviewer asks about the five write ones
+      is section 3.5, and it goes in the submission notes before they ask.
+- [ ] **The manifest published to Shopify declares all seven permissions**, in the
+      same order as `REQUESTED_SCOPES`. `npm run check:manifest` proves the file
+      in this repository agrees with the constants; what it cannot see is whether
+      the version that Shopify holds was actually pushed. Publishing it is a step
+      somebody takes — `shopify app deploy`, from a checkout whose
+      `shopify.app.toml` carries the real `client_id`, `application_url` and
+      redirect URLs, which creates an app version and releases it unless told not
+      to — and until it is taken a new install still consents to the old set while
+      the backend asks for more than that set holds — the merchant then consents
+      twice.
+- [ ] **This package is deployed BEFORE the widened manifest is published.** The
+      order is not interchangeable: a store that re-consents against a deployment
+      that cannot yet read its grant gets the previous screen back and learns
+      nothing from it. Deploy, confirm the settings screen shows the
+      **Permissions** block, and only then publish the manifest.
+- [ ] **The Level 2 dossier has been updated for the widened set**, with every
+      permission enumerated, its reason and **who exercises it** — the reviewer's
+      question about a write permission is precisely that one.
+      [`PROTECTED-CUSTOMER-DATA.md`](PROTECTED-CUSTOMER-DATA.md), checked by
+      `npm run check:dossier`.
+- [ ] **[`RE-AUTHORISATION.md`](RE-AUTHORISATION.md) has been read by whoever is
+      publishing**, because the installed base is affected from the moment the
+      manifest goes out and only each merchant can widen their own store's grant.
 - [ ] **The app is free and gates nothing behind a payment.** No Shopify billing
       call, no plan check inside the app, no feature unlocked by a licence key. The
       commercial boundary is Factuarea, on its own site.
@@ -242,6 +374,19 @@ with a prepared answer for every item.
       Factuarea backend connector is what reads the buyer fields, and it is a
       separate deployment with its own protections. Saying so plainly is better than
       letting the reviewer discover a second system halfway through.
+- [ ] **The minimisation section enumerates all seven permissions with their
+      consumer**, including the five write ones this app obtains and never
+      exercises. A permission listed without saying who exercises it is the gap
+      this section exists to close, and the widened set is where that question
+      actually gets asked. Section 3.5 is the same answer in the App Store
+      reviewer's vocabulary.
+- [ ] **The widening adds no personal data, and the dossier says so.** The five
+      write permissions act on products, stock, fulfilment orders and refunds —
+      none of them a buyer field — and what this app persists per store did not
+      grow: four fields, with the granted permission set read and discarded rather
+      than stored. `npm run check:no-buyer-pii` is what keeps that a fact.
+      Whether this update reopens the Level 2 approval is Shopify's to decide; it
+      is a human task with no promised calendar, declared in section 1.
 
 ## 6. The listing
 
@@ -255,8 +400,9 @@ back as a review round when it is left implicit:
    start with the install alone will report the app as broken.
 2. **That a Factuarea account is required**, that it is contracted on the Factuarea
    site, and that the app itself charges nothing.
-3. **What data is used and by whom.** The two read permissions, what they are for,
-   and the fact that this app stores no buyer personal data.
+3. **What data is used and by whom.** The seven permissions, what each is for,
+   which deployment exercises it, and the fact that this app stores no buyer
+   personal data and mutates nothing in the store itself.
 4. **A link to the published privacy policy.**
 
 ## 7. What to do about a rejection

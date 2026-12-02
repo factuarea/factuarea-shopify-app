@@ -10,9 +10,10 @@ import { readRawBody } from './rawBody.js';
 /**
  * The ONE gate every signed notice passes through before a receiver runs.
  *
- * Four routes use it — the three mandatory compliance topics and the uninstall
- * notice (`WEBHOOK_ROUTES` in `../contract/constants.js`) — and no receiver may
- * be reachable without it. The receivers themselves therefore never see the
+ * Five routes use it — the three mandatory compliance topics and the two
+ * application lifecycle notices, the uninstall and the scope change
+ * (`WEBHOOK_ROUTES` in `../contract/constants.js`) — and no receiver may be
+ * reachable without it. The receivers themselves therefore never see the
  * request: by the time one is called, the bytes have been read, the signature
  * has verified against the application secret, and the store domain has been
  * normalised.

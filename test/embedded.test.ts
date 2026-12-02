@@ -4,9 +4,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
-import { SHOP_SETTINGS_DOCUMENT, type ShopSettingsResult } from '../src/admin/documents.js';
+import { SHOP_AND_GRANT_DOCUMENT, type ShopAndGrantResult } from '../src/admin/documents.js';
 import { AdminHttpError, AdminRequestTimedOut, type AdminGraphQLClient } from '../src/admin/graphqlClient.js';
-import { ROUTES, STATUS } from '../src/contract/constants.js';
+import { REQUESTED_SCOPES, ROUTES, STATUS } from '../src/contract/constants.js';
 import { CredentialRevoked } from '../src/contract/errors.js';
 import type { StoreSession } from '../src/contract/types.js';
 import { TokenCipherError } from '../src/sessions/encryption.js';
@@ -80,6 +80,52 @@ const OTHER_SHOP_NAME = 'Second Development Store';
 /** A ciphertext-shaped value. Never decrypted here: the Admin client is a double. */
 const ENCRYPTED_TOKEN = 'v1.AAAAAAAAAAAAAAAA.BBBBBBBBBBBBBBBBBBBBBB.CCCCCCCCCCCCCCCCCCCCCCCC';
 
+/**
+ * This app's own public base, as the configuration carries it.
+ *
+ * `https:` on purpose: the renderer refuses to paint an action whose destination
+ * is not absolute HTTPS, so a base of any other shape would make the
+ * re-authorisation assertions below pass or fail for the wrong reason.
+ */
+const APP_URL = 'https://app.factuarea.test';
+
+/** Where the re-authorisation action leads, for one store. Spelled out, never imported from the module under test. */
+function reauthoriseDestinationFor(shopDomain: string): string {
+	return `${APP_URL}${ROUTES.installEntry}?shop=${encodeURIComponent(shopDomain)}`;
+}
+
+/** A grant that covers everything this app asks for. */
+const FULL_GRANT: readonly string[] = REQUESTED_SCOPES;
+
+/** What a store installed before the write permissions were requested still holds. */
+const READ_ONLY_GRANT: readonly string[] = ['read_orders', 'read_customers'];
+
+/** The permission missing from {@link GRANT_WITHOUT_OWN_FULFILMENT}, as the scenario of the specification names it. */
+const OWN_FULFILMENT_PERMISSION = 'write_merchant_managed_fulfillment_orders';
+
+/** Everything except the permission that publishes what the merchant serves from their own locations. */
+const GRANT_WITHOUT_OWN_FULFILMENT: readonly string[] = REQUESTED_SCOPES.filter(
+	(scope) => scope !== OWN_FULFILMENT_PERMISSION,
+);
+
+/**
+ * Answers that carry the store name and no readable grant.
+ *
+ * Three shapes and not one, because they are three different accidents and the
+ * screen owes the same answer to all of them: a field a later API version
+ * renamed away, a null where a list was promised, and an element that is not the
+ * `{ handle }` the document asked for. None of them is evidence that the store
+ * granted too little, so none of them may be painted as a permission state.
+ */
+const UNREADABLE_GRANT_ANSWERS: readonly unknown[] = [
+	{ shop: { name: SHOP_NAME, myshopifyDomain: SHOP } },
+	{ shop: { name: SHOP_NAME, myshopifyDomain: SHOP }, currentAppInstallation: { accessScopes: null } },
+	{
+		shop: { name: SHOP_NAME, myshopifyDomain: SHOP },
+		currentAppInstallation: { accessScopes: [{ name: 'read_orders' }] },
+	},
+];
+
 /** @returns The token of a named vector case. */
 function tokenOf(name: string): string {
 	const token = VECTORS.cases.find((entry) => entry.name === name)?.token;
@@ -101,19 +147,41 @@ function sessionFor(shopDomain: string): StoreSession {
 	};
 }
 
-/** An Admin client that answers with a name, or throws whatever it was given. */
-function adminClientReturning(names: Readonly<Record<string, string>>): AdminGraphQLClient {
+/**
+ * An Admin client that answers with a name and a grant, or throws whatever it was
+ * given.
+ *
+ * The grant travels in the SAME answer as the name because the document asks for
+ * both in one query; a double that answered them separately would let the handler
+ * make two round trips and still look correct here.
+ */
+function adminClientReturning(
+	names: Readonly<Record<string, string>>,
+	granted: readonly string[] = FULL_GRANT,
+): AdminGraphQLClient {
 	return {
 		async query<T>(session: StoreSession, document: string): Promise<T> {
-			assert.equal(document, SHOP_SETTINGS_DOCUMENT, 'the screen runs only the one enumerated document');
+			assert.equal(document, SHOP_AND_GRANT_DOCUMENT, 'the screen runs only the one enumerated document');
 
 			const name = names[session.shopDomain];
 
 			assert.ok(name !== undefined, `no name configured for ${session.shopDomain}`);
 
-			const result: ShopSettingsResult = { shop: { name, myshopifyDomain: session.shopDomain } };
+			const result: ShopAndGrantResult = {
+				shop: { name, myshopifyDomain: session.shopDomain },
+				currentAppInstallation: { accessScopes: granted.map((handle) => ({ handle })) },
+			};
 
 			return result as unknown as T;
+		},
+	};
+}
+
+/** An Admin client that answers exactly the given value, whatever shape it is in. */
+function adminClientAnswering(answer: unknown): AdminGraphQLClient {
+	return {
+		query<T>(): Promise<T> {
+			return Promise.resolve(answer as T);
 		},
 	};
 }
@@ -134,12 +202,16 @@ interface Harness {
 	readonly directory: string;
 	readonly records: AdminApiAccessRecord[];
 	readonly linkStateRequests: string[];
+	/** Every document sent to Shopify, in order. One per screen load, and no more. */
+	readonly adminQueries: string[];
 	readonly cleanUp: () => void;
 }
 
 /** Everything a test may vary. */
 interface HarnessOptions {
 	readonly adminClient?: AdminGraphQLClient;
+	/** What the store granted. Ignored when `adminClient` is given, which answers for itself. */
+	readonly granted?: readonly string[];
 	readonly linkState?: LinkState | (() => Promise<LinkState>);
 	readonly linkAccountUrl?: (shopDomain: string) => string;
 	readonly adminApiVersion?: string;
@@ -151,7 +223,27 @@ function harness(options: HarnessOptions = {}): Harness {
 	const store = new FileSessionStore(directory);
 	const records: AdminApiAccessRecord[] = [];
 	const linkStateRequests: string[] = [];
+	const adminQueries: string[] = [];
 	const linkState = options.linkState ?? 'not_linked';
+
+	const adminClient =
+		options.adminClient ??
+		adminClientReturning({ [SHOP]: SHOP_NAME, [OTHER_SHOP]: OTHER_SHOP_NAME }, options.granted);
+
+	// Wrapped rather than counted inside each double, so that every client a test
+	// can inject is counted the same way and the "one query per screen load"
+	// assertion cannot be satisfied by a double that forgot to record itself.
+	const countingClient: AdminGraphQLClient = {
+		query<T>(
+			session: StoreSession,
+			document: string,
+			variables?: Readonly<Record<string, unknown>>,
+		): Promise<T> {
+			adminQueries.push(document);
+
+			return adminClient.query<T>(session, document, variables);
+		},
+	};
 
 	const dependencies: EmbeddedScreenDependencies = {
 		config: {
@@ -159,11 +251,10 @@ function harness(options: HarnessOptions = {}): Harness {
 			shopifyClientSecret: VECTORS.secret,
 			sessionStoreDir: directory,
 			adminApiVersion: options.adminApiVersion ?? '2026-01',
+			appUrl: APP_URL,
 		},
 		sessionStore: store,
-		adminClient:
-			options.adminClient ??
-			adminClientReturning({ [SHOP]: SHOP_NAME, [OTHER_SHOP]: OTHER_SHOP_NAME }),
+		adminClient: countingClient,
 		resolveLinkState: async (shopDomain) => {
 			linkStateRequests.push(shopDomain);
 
@@ -184,6 +275,7 @@ function harness(options: HarnessOptions = {}): Harness {
 		directory,
 		records,
 		linkStateRequests,
+		adminQueries,
 		cleanUp: () => rmSync(directory, { recursive: true, force: true }),
 	};
 }
@@ -286,6 +378,7 @@ test('a valid token whose session was deleted between the check and the read ser
 				shopifyClientSecret: VECTORS.secret,
 				sessionStoreDir: app.directory,
 				adminApiVersion: '2026-01',
+				appUrl: APP_URL,
 			},
 			sessionStore: removingStore,
 			adminClient: adminClientReturning({ [SHOP]: SHOP_NAME }),
@@ -542,10 +635,12 @@ test('every screen load records the access with four fields and a result, and ne
 			throw new Error('the screen was served and recorded no access');
 		}
 
+		// Four fields and a result, and the list is the assertion: reading the grant
+		// in the same query must not have added a sixth (`design.md` D12).
 		assert.deepEqual(Object.keys(record).sort(), ['actor', 'at', 'document', 'outcome', 'shopDomain']);
 		assert.equal(record.at, NOW_ISO);
 		assert.equal(record.shopDomain, SHOP);
-		assert.equal(record.document, 'ShopSettings');
+		assert.equal(record.document, 'ShopAndGrant');
 		assert.equal(record.outcome, 'succeeded');
 		assert.ok(record.actor.includes(SHOP), 'who or what: the screen, and the store the token asserts');
 
@@ -554,6 +649,16 @@ test('every screen load records the access with four fields and a result, and ne
 			!JSON.stringify(record).includes(SHOP_NAME),
 			'the access log says a query ran, never what it returned',
 		);
+
+		// Neither is the other half of what came back. The grant is compared and
+		// discarded: the record says a query ran against a store, never what that
+		// store had granted.
+		for (const scope of REQUESTED_SCOPES) {
+			assert.ok(
+				!JSON.stringify(record).includes(scope),
+				`the granted set is not data the access log carries: ${scope}`,
+			);
+		}
 	} finally {
 		app.cleanUp();
 	}
@@ -637,6 +742,238 @@ test('a link check that cannot be answered falls back to "not linked" and says t
 });
 
 /* -------------------------------------------------------------------------- */
+/* The permission block: what this store granted, and what is offered           */
+/* -------------------------------------------------------------------------- */
+
+/** Every permission identifier the document carries, in the order it carries them. */
+function permissionsIn(document: string): readonly string[] {
+	return [...document.matchAll(/data-permission="([^"]*)"/g)].map((match) => match[1] ?? '');
+}
+
+test('reading what the store granted costs no extra round trip: one query per screen load', async () => {
+	const app = harness();
+
+	try {
+		await app.store.put(sessionFor(SHOP));
+
+		const response = await app.handle(requestWithHeaderToken(tokenOf('valid')));
+
+		assert.equal(response.status, STATUS.embeddedScreenServed);
+		assert.deepEqual(
+			app.adminQueries,
+			[SHOP_AND_GRANT_DOCUMENT],
+			'one query per screen load, and it is the one document this app has',
+		);
+		assert.equal(app.records.length, 1, 'one call against the store, one access record');
+	} finally {
+		app.cleanUp();
+	}
+});
+
+test('a store that granted everything is told nothing is missing, and is offered no re-authorisation', async () => {
+	// A WIDER grant is the second case on purpose: a store that authorised an extra
+	// permission earlier keeps it, and treating "more" as a failure would send a
+	// merchant to re-authorise over a token that works perfectly.
+	for (const granted of [FULL_GRANT, [...FULL_GRANT, 'read_locations']]) {
+		const app = harness({ granted });
+
+		try {
+			await app.store.put(sessionFor(SHOP));
+
+			const response = await app.handle(requestWithHeaderToken(tokenOf('valid')));
+			const body = response.body;
+
+			assert.equal(response.status, STATUS.embeddedScreenServed);
+			assert.ok(body.includes('data-permissions-state="granted"'), 'the state is painted as granted');
+			assert.ok(body.includes(escapeHtml(SCREEN_STRINGS.permissionsLabel)));
+			assert.ok(body.includes(escapeHtml(SCREEN_STRINGS.permissions.granted.status)));
+			assert.ok(body.includes(escapeHtml(SCREEN_STRINGS.permissions.granted.explanation)));
+			assert.ok(body.includes(escapeHtml(SCREEN_STRINGS.permissions.granted.nextStep)));
+
+			assert.ok(
+				!body.includes(escapeHtml(SCREEN_STRINGS.permissions.missing.status)),
+				'nothing may say something is missing when nothing is',
+			);
+			assert.deepEqual(permissionsIn(body), [], 'nothing is missing, so no consequence is painted');
+			assert.ok(
+				!body.includes(escapeHtml(SCREEN_STRINGS.reauthoriseAction)),
+				'an action with nothing to fix teaches a merchant that this screen asks for things at random',
+			);
+			assert.ok(
+				!body.includes(`${APP_URL}${ROUTES.installEntry}`),
+				'and its destination does not reach the document either',
+			);
+			assert.ok(!body.includes(escapeHtml(SCREEN_STRINGS.notices.permissionStateUnavailable)));
+		} finally {
+			app.cleanUp();
+		}
+	}
+});
+
+test('a store missing one permission is told what stops, and is offered the way to fix it', async () => {
+	const app = harness({ granted: GRANT_WITHOUT_OWN_FULFILMENT });
+
+	try {
+		await app.store.put(sessionFor(SHOP));
+
+		const response = await app.handle(requestWithHeaderToken(tokenOf('valid')));
+		const body = response.body;
+		const consequence = SCREEN_STRINGS.permissions.consequences[OWN_FULFILMENT_PERMISSION];
+
+		assert.equal(response.status, STATUS.embeddedScreenServed);
+		assert.ok(body.includes('data-permissions-state="missing"'));
+		assert.ok(body.includes(escapeHtml(SCREEN_STRINGS.permissions.missing.status)));
+		assert.ok(body.includes(escapeHtml(SCREEN_STRINGS.permissions.missing.explanation)));
+		assert.ok(body.includes(escapeHtml(SCREEN_STRINGS.permissions.missing.nextStep)));
+
+		// What stops happening, said once, for the one permission that is absent.
+		assert.ok(body.includes(escapeHtml(consequence)), 'the sentence of the missing permission');
+		assert.deepEqual(permissionsIn(body), [OWN_FULFILMENT_PERMISSION]);
+
+		for (const [permission, sentence] of Object.entries(SCREEN_STRINGS.permissions.consequences)) {
+			if (permission !== OWN_FULFILMENT_PERMISSION) {
+				assert.ok(
+					!body.includes(escapeHtml(sentence)),
+					`${permission} is granted, so its sentence has no business on the screen`,
+				);
+			}
+		}
+
+		// Nothing claims the thing the missing permission would enable is happening.
+		assert.ok(
+			!body.includes(escapeHtml(SCREEN_STRINGS.permissions.granted.status)),
+			'a store with a permission missing is never told that everything is granted',
+		);
+
+		// And the way to fix it, leaving the admin frame, with the note that says
+		// beforehand that pressing changes nothing on this screen.
+		assert.ok(
+			body.includes(
+				`href="${escapeHtml(reauthoriseDestinationFor(SHOP))}" target="_top" rel="noopener"`,
+			),
+			'the action is a top-level navigation to this app own install entry',
+		);
+		assert.ok(body.includes(escapeHtml(SCREEN_STRINGS.reauthoriseAction)));
+		assert.ok(body.includes(escapeHtml(SCREEN_STRINGS.reauthoriseActionNote)));
+	} finally {
+		app.cleanUp();
+	}
+});
+
+test('a store installed before the write permissions were asked for is told all five sentences, in declared order', async () => {
+	const app = harness({ granted: READ_ONLY_GRANT });
+
+	try {
+		await app.store.put(sessionFor(SHOP));
+
+		const response = await app.handle(requestWithHeaderToken(tokenOf('valid')));
+		const body = response.body;
+		const expected = REQUESTED_SCOPES.filter((scope) => !READ_ONLY_GRANT.includes(scope));
+
+		assert.equal(expected.length, 5, 'the five write permissions are what such a store is missing');
+		assert.ok(body.includes('data-permissions-state="missing"'));
+
+		// Every one of them, and in the order the declared set enumerates them: two
+		// loads of the same screen have to read the same way round, and a merchant
+		// who fixes one and discovers a second has been told half the truth twice.
+		assert.deepEqual(permissionsIn(body), expected);
+
+		for (const permission of expected) {
+			assert.ok(
+				body.includes(escapeHtml(SCREEN_STRINGS.permissions.consequences[permission])),
+				`the sentence of ${permission} is missing from the screen`,
+			);
+		}
+
+		const sentences = expected.map((permission) =>
+			body.indexOf(escapeHtml(SCREEN_STRINGS.permissions.consequences[permission])),
+		);
+
+		assert.deepEqual(
+			[...sentences].sort((left, right) => left - right),
+			sentences,
+			'the sentences appear in the same order as the identifiers beside them',
+		);
+		assert.ok(body.includes(escapeHtml(SCREEN_STRINGS.reauthoriseAction)));
+	} finally {
+		app.cleanUp();
+	}
+});
+
+test('a grant that could not be read is said so, and no permission state is invented', async () => {
+	const cases: readonly { readonly name: string; readonly options: HarnessOptions }[] = [
+		{ name: 'the query timed out', options: { adminClient: adminClientThrowing(new AdminRequestTimedOut(SHOP, 15_000)) } },
+		{ name: 'Shopify answered with an error', options: { adminClient: adminClientThrowing(new AdminHttpError(SHOP, 503)) } },
+		...UNREADABLE_GRANT_ANSWERS.map((answer, index) => ({
+			name: `the answer arrived in a shape this app does not recognise (${index + 1})`,
+			options: { adminClient: adminClientAnswering(answer) },
+		})),
+	];
+
+	for (const { name, options } of cases) {
+		const app = harness(options);
+
+		try {
+			await app.store.put(sessionFor(SHOP));
+
+			const response = await app.handle(requestWithHeaderToken(tokenOf('valid')));
+			const body = response.body;
+
+			assert.equal(response.status, STATUS.embeddedScreenServed, `${name}: the screen is still served`);
+			assert.ok(
+				body.includes(escapeHtml(SCREEN_STRINGS.notices.permissionStateUnavailable)),
+				`${name}: the notice says the state was left out`,
+			);
+			assert.ok(!body.includes('data-permissions-state'), `${name}: no state at all is painted`);
+			assert.ok(
+				!body.includes(escapeHtml(SCREEN_STRINGS.permissions.granted.status)),
+				`${name}: a failed question is not "everything is granted"`,
+			);
+			assert.ok(
+				!body.includes(escapeHtml(SCREEN_STRINGS.permissions.missing.status)),
+				`${name}: and it is not "something is missing" either`,
+			);
+			assert.deepEqual(permissionsIn(body), [], `${name}: no permission is named as absent`);
+			assert.ok(
+				!body.includes(escapeHtml(SCREEN_STRINGS.reauthoriseAction)),
+				`${name}: no merchant is sent to authorise a store that may need nothing`,
+			);
+		} finally {
+			app.cleanUp();
+		}
+	}
+});
+
+test('the re-authorisation destination carries the store the token asserts, never the one the query claims', async () => {
+	// The same rule as the screen itself, on the one value that would send this
+	// merchant to the permission screen of SOMEBODY ELSE'S store: a valid token for
+	// the second store, on a request whose `shop` parameter names the first.
+	const app = harness({ granted: READ_ONLY_GRANT });
+
+	try {
+		await app.store.put(sessionFor(SHOP));
+		await app.store.put(sessionFor(OTHER_SHOP));
+
+		const response = await app.handle(
+			requestWithHeaderToken(tokenOf('valid-shop-parameter-names-another-store'), `?shop=${SHOP}`),
+		);
+		const body = response.body;
+
+		assert.equal(response.status, STATUS.embeddedScreenServed);
+		assert.ok(
+			body.includes(`href="${escapeHtml(reauthoriseDestinationFor(OTHER_SHOP))}"`),
+			'the destination is composed from the domain the verified token asserts',
+		);
+		assert.ok(
+			!body.includes(SHOP),
+			'nothing about the parameter store reaches the page, least of all an authorisation destination',
+		);
+	} finally {
+		app.cleanUp();
+	}
+});
+
+/* -------------------------------------------------------------------------- */
 /* 12.2 — the admin bridge, and only from Shopify                              */
 /* -------------------------------------------------------------------------- */
 
@@ -696,24 +1033,71 @@ function unescapeHtml(value: string): string {
 		.replace(/&amp;/g, '&');
 }
 
+/**
+ * The grant shapes the screen has to be able to describe, each with the name the
+ * failure message uses.
+ *
+ * Four and not one, because the permission block says something different in each
+ * of them and a sweep that only ever saw one would be exhaustive about a quarter
+ * of the screen. The last one is the answer that is NOT a permission state: the
+ * block is absent and the notice is what the merchant reads.
+ */
+const GRANT_SHAPES: readonly { readonly name: string; readonly options: HarnessOptions }[] = [
+	{ name: 'everything granted', options: { granted: FULL_GRANT } },
+	{ name: 'one permission missing', options: { granted: GRANT_WITHOUT_OWN_FULFILMENT } },
+	{ name: 'five permissions missing', options: { granted: READ_ONLY_GRANT } },
+	{ name: 'the grant could not be read', options: { adminClient: adminClientThrowing(new AdminHttpError(SHOP, 503)) } },
+];
+
 test('every visible piece of text on the screen comes from the strings module or from the store itself', async () => {
 	// The whole point of the assertion is that it holds for every state, not for a
-	// convenient one, so the page is rendered once per state through the real
-	// handler and swept.
+	// convenient one, so the page is rendered once per connection state AND per
+	// grant shape through the real handler and swept. The permission block, the
+	// sentence of every missing permission and the notice that replaces the block
+	// are all inside the sweep for the same reason the connection states are: a
+	// sentence written into the template instead of into `src/ui/strings.ts` is
+	// invisible to the language gate.
 	for (const state of ['not_linked', 'link_pending', 'linked', 'linked_without_module'] as const) {
-		const app = harness({ linkState: state });
+		for (const grant of GRANT_SHAPES) {
+			const app = harness({ ...grant.options, linkState: state });
+
+			try {
+				await app.store.put(sessionFor(SHOP));
+
+				const response = await app.handle(requestWithHeaderToken(tokenOf('valid')));
+				const allowed = new Set<string>([...allScreenStrings(), SHOP_NAME, SHOP]);
+
+				for (const piece of visibleTextOf(response.body)) {
+					assert.ok(
+						allowed.has(piece),
+						`${state}, ${grant.name}: this text is on the screen and not in src/ui/strings.ts: ${JSON.stringify(
+							piece,
+						)}`,
+					);
+				}
+			} finally {
+				app.cleanUp();
+			}
+		}
+	}
+});
+
+test('no permission identifier is ever visible text, in any grant shape', async () => {
+	// The identifiers reach the document as `data-permission` and nowhere else.
+	// The sweep above would not catch one that did become visible text, because
+	// `write_products` is not a sentence anybody would notice in a diff — and a
+	// merchant reading it learns the name of something they cannot act on.
+	for (const grant of GRANT_SHAPES) {
+		const app = harness(grant.options);
 
 		try {
 			await app.store.put(sessionFor(SHOP));
 
 			const response = await app.handle(requestWithHeaderToken(tokenOf('valid')));
-			const allowed = new Set<string>([...allScreenStrings(), SHOP_NAME, SHOP]);
+			const visible = visibleTextOf(response.body).join('\n');
 
-			for (const piece of visibleTextOf(response.body)) {
-				assert.ok(
-					allowed.has(piece),
-					`${state}: this text is on the screen and not in src/ui/strings.ts: ${JSON.stringify(piece)}`,
-				);
+			for (const scope of REQUESTED_SCOPES) {
+				assert.ok(!visible.includes(scope), `${grant.name}: ${scope} is on the screen as text a merchant reads`);
 			}
 		} finally {
 			app.cleanUp();
@@ -758,6 +1142,8 @@ function baseState(): SettingsScreenState {
 		shopDomain: SHOP,
 		link: 'not_linked',
 		linkAccountUrl: 'https://app.factuarea.test/link',
+		permissions: { outcome: 'read', coverage: { covered: true, missing: [] } },
+		reauthoriseUrl: reauthoriseDestinationFor(SHOP),
 		notices: [],
 	};
 }

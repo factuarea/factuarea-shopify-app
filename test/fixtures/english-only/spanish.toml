@@ -1,0 +1,19 @@
+# Fixture: an app manifest written in Spanish on purpose.
+#
+# Nothing reads it and nothing publishes it. It exists so that the manifest kind
+# is proved reachable: a gate only ever seen green on a correct manifest has not
+# been shown to be reading it at all. Every line below this English docblock must
+# be reported, both the hash comments and the declared values, because a `.toml`
+# is inspected whole — configuration and copy sit side by side in it and nothing
+# cheap tells the two apart.
+#
+# It lives under `test/`, which the frozen scope does not sweep, so a correct
+# repository stays green with this file in it.
+
+# Configuración de la tienda del cliente: aquí se guarda el año de alta.
+name = "Ajustes de la tienda"
+handle = "ajustes-tienda"
+
+[access_scopes]
+# No se pudo ampliar el permiso desde aquí, por favor guardar los ajustes.
+description_es = "Permisos para emitir la factura del pedido según los datos del cliente."

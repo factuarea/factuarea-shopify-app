@@ -34,6 +34,16 @@
  * self-check tests can aim the gate at one fixture at a time; CI runs it with
  * neither.
  *
+ * The walk is RECURSIVE and the file list is not enumerated anywhere, which is
+ * what makes a file added to `src/` swept from the day it exists rather than from
+ * the day somebody remembers this gate. It matters most for `src/webhooks/`,
+ * where every receiver is handed a body that Shopify composed: the compliance
+ * three, the uninstall notice, and `appScopesUpdate.ts`, whose body carries the
+ * permission set a store currently grants. That last one is the obvious place for
+ * a well-meant `logger.info(body)` to appear, and the obvious place for it to be
+ * caught. An enumerated list of files would have gone quiet the moment it was
+ * added; that is the trade this recursion is here to avoid.
+ *
  * Output is one line per finding, plus indented detail. Exit codes:
  *
  *   - 0 — no findings ("0 findings" is printed, so a run is never silent).
@@ -59,11 +69,32 @@
  * the first matches. String CONTENT is swept along with code, because a key
  * written as `{ 'email': value }` persists exactly as much as `{ email: value }`.
  *
+ * That decision carries more weight since the permission set grew. It used to be
+ * two read permissions; it is seven — `read_orders`, `read_customers`,
+ * `write_products`, `write_inventory`,
+ * `write_merchant_managed_fulfillment_orders`,
+ * `write_third_party_fulfillment_orders`, `write_orders` — and the surfaces that
+ * came with them (the permission block on the settings screen, the
+ * `app/scopes_update` receiver, the start-up probe) all have a legitimate reason
+ * to write down which of the seven are present and which are missing. `_` is a
+ * word character, so each of those names is ONE token and is compared whole:
+ * `read_customers` never yields `customer`, and the words a substring scanner
+ * would trip over next — `products`, `inventory`, `orders`, `fulfillment` — are
+ * not in the vocabulary at all, in either spelling. Measured on the set of
+ * 2026-09-19: zero of the seven match, and `test/checkNoBuyerPii.test.ts` keeps
+ * it that way with a fixture that writes all seven into durable calls and expects
+ * no finding. The point is not that today's names happen to be safe; it is that a
+ * permission identifier is CONFIGURATION TEXT, and no amount of it says anything
+ * about a natural person.
+ *
  * ## Why comments are removed before matching
  *
- * Measured on this repository today: the twenty-three occurrences of the
- * vocabulary under `src/` are ALL inside comments, and every one of them is there
- * to state that the app does not store the thing it names. Matching them would
+ * Measured on this repository when the gate was written: the twenty-three
+ * occurrences of the vocabulary under `src/` were ALL inside comments, and every
+ * one of them was there to state that the app does not store the thing it names.
+ * The count is a measurement with a date on it rather than an invariant — `src/`
+ * has grown since — and what survives the growth is the shape of the finding, not
+ * the number. Matching them would
  * put the repository permanently red on the documentation of the very rule the
  * gate enforces. So a small lexer removes comments (and regular expression
  * literals) first, exactly as the sibling legacy-Admin-API gate does, and for the
@@ -138,6 +169,20 @@ const EXPECTED_SESSION_FIELDS = Object.freeze(['shopDomain', 'encryptedAccessTok
  * appears, and neither would notice on its own — the dossier is prose and the
  * receiver returns a constant. This is the one place where the number is
  * mechanical.
+ *
+ * It stayed FOUR through the permission expansion, and that is a decision rather
+ * than an omission — the write-scopes change's `design.md`, decision D12, which
+ * is a different document from the one D6 above refers to. Asking for seven
+ * permissions instead of two
+ * makes exactly one new fifth field tempting — the set a store granted, kept so
+ * the settings screen can render the permission block without asking — and the
+ * answer is that the grant is read inside the one Admin query the app already
+ * makes per launch and per screen load, and then discarded. Zero round trips
+ * saved; a record the dossier no longer describes, a different answer to a data
+ * request and one more thing a redaction notice must erase, spent. So this number
+ * is not relaxed here, and nothing about the expansion is a reason to relax it:
+ * `test/fixtures/buyer-pii/types-with-persisted-grant.ts` is the fixture that
+ * keeps the charge real, and it goes red on `grantedScopes` BY NAME.
  */
 const EXPECTED_SESSION_FIELD_COUNT = 4;
 

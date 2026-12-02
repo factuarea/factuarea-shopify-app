@@ -1,6 +1,6 @@
-import { REQUESTED_SCOPES } from '../contract/constants.js';
 import { loadConfig, type AppConfig } from '../config/env.js';
 import { ADMIN_REQUEST_TIMEOUT_MS, type AdminFetch } from '../admin/graphqlClient.js';
+import { coverageOf, parseGrantedScopes } from '../security/grantCoverage.js';
 
 /**
  * Exchange of an authorisation code for a store's access token.
@@ -143,15 +143,40 @@ export class TokenExchangeRejected extends Error {
 		);
 	}
 
-	/** The grant arrived, and it grants less than this app asked for. */
-	public static insufficientScopes(shopDomain: string, status: number, granted: string): TokenExchangeRejected {
+	/**
+	 * The grant arrived, and it grants less than this app asked for.
+	 *
+	 * THE MESSAGE NAMES WHAT IS ABSENT, AND NOTHING ELSE. It does not echo the
+	 * grant that arrived and it does not restate the full requested set. Both
+	 * used to be here, and with two read permissions on each side they read
+	 * fine; with seven names requested they turn the sentence into a wall of
+	 * identifiers in which the one fact an operator acts on — which permissions
+	 * to go and get — is the hardest thing to find. The absent names are also
+	 * the only part that differs between two stores in trouble, so they are the
+	 * part worth carrying.
+	 *
+	 * Permission names are not secrets, so this is legibility and not the
+	 * prohibition at the top of this file — which stands unchanged and is about
+	 * the authorisation code and the access token. Neither appears here, and
+	 * neither can: nothing in this constructor sees them.
+	 *
+	 * `missing` comes from `coverageOf`, so it arrives in DECLARED order. Two
+	 * stores short of the same permissions therefore produce the same sentence,
+	 * which is what makes it quotable in a support conversation instead of a
+	 * list whose order depends on how a grant happened to be serialised.
+	 */
+	public static insufficientScopes(
+		shopDomain: string,
+		status: number,
+		missing: readonly string[],
+	): TokenExchangeRejected {
 		return new TokenExchangeRejected(
 			shopDomain,
 			status,
-			`The authorisation granted for ${shopDomain} covers "${granted}", which does not include every ` +
-				`permission this app requested ("${REQUESTED_SCOPES.join(', ')}"), so the token was discarded and ` +
-				'no session was stored. A token that grants less than the app needs fails later, one screen at a ' +
-				'time, instead of here. Check that the access scopes in shopify.app.toml match ' +
+			`The authorisation granted for ${shopDomain} does not cover every permission this app requested: ` +
+				`${missing.join(', ')} ${missing.length === 1 ? 'was' : 'were'} not granted, so the token was ` +
+				'discarded and no session was stored. A token that grants less than the app needs fails later, ' +
+				'one screen at a time, instead of here. Check that the access scopes in shopify.app.toml match ' +
 				'src/contract/constants.ts, then open the app again from the Shopify admin to authorise with the ' +
 				'full set.',
 		);
@@ -345,26 +370,81 @@ function parseGrant(shop: string, status: number, body: string): TokenGrant {
  * and then fails on every screen, which is the failure that costs a support
  * ticket instead of a redirect.
  *
- * The comparison is on exact scope names. Shopify's `write_x` implies `read_x`,
- * and this check would not see that — which is correct here rather than a gap:
- * `REQUESTED_SCOPES` is two READ scopes, `loadConfig` refuses an environment
- * that declares anything else, and `check:manifest` refuses a `shopify.app.toml`
- * that declares anything else. There is no configuration this app accepts in
- * which the implication could arise.
+ *
+ * ## The comparison is not written here. It is `src/security/grantCoverage.ts`
+ *
+ * DECIDED, and written down because the alternative was defensible. This
+ * function used to carry its own `Set` and its own `every`, which was right when
+ * the exchange was the only place in the package that asked the question. It no
+ * longer is: the install probe (`src/oauth/installEntry.ts`), the embedded
+ * screen (`src/ui/embedded.ts`) and the `app/scopes_update` receiver
+ * (`src/webhooks/appScopesUpdate.ts`) all ask it of the same declared set, and
+ * `grantCoverage.ts` exists to be the single answer (`design.md` D4).
+ *
+ * So the exchange consumes that module instead of keeping a fourth copy, and
+ * neither reason is tidiness. A private copy here would be the copy that drifts:
+ * this one runs once per install and the other three run on every launch, so a
+ * divergence would surface as "the install accepted a grant the settings screen
+ * calls short" long after whoever caused it had moved on. And
+ * `parseGrantedScopes` was frozen as the ONE gateway for Shopify's
+ * comma-separated `scope` form — the form THIS module receives, and the only
+ * place in the package that receives it — so a second private splitter here
+ * would falsify that statement on the very file it was written for.
+ *
+ * NOTHING OBSERVABLE CHANGED in the substitution: the same names are compared
+ * the same way against the same `REQUESTED_SCOPES`, the same
+ * {@link TokenExchangeRejected.insufficientScopes} is raised at the same point
+ * of the exchange, and the token is discarded before any caller sees it. The two
+ * rules were identical in every respect when it was made — exact names, containment,
+ * surrounding whitespace tolerated, empty elements dropped — which is what made
+ * this a substitution rather than a change of behaviour. What it buys is the
+ * REASON for the failure: `coverageOf` hands back which permissions are absent,
+ * so the refusal can name them instead of echoing the whole grant.
+ *
+ *
+ * ## Names, with the one credit Shopify documents, now that five of the seven are write permissions
+ *
+ * The comparison is on scope names, with a single credit: a requested `read_x` is
+ * satisfied by the `write_x` that includes it. Shopify's documentation of this
+ * very exchange says a `write_*` scope includes its matching `read_*` scope and
+ * that the answer MAY carry only the write one, and the set this app requests
+ * names both halves of one pair — `read_orders` and `write_orders`.
+ *
+ * Until 2026-12-02 this check gave no credit for the implication, on the grounds
+ * that the question is "did this store consent to the set the application
+ * registered". That compares the list Shopify answers with, and not the consent:
+ * a store that consented to all seven and was answered without `read_orders`
+ * would have had its install refused here, with nothing wrong on any side. The
+ * rule, its evidence and the direction it works in are in
+ * `src/security/grantCoverage.ts`, which is where the comparison lives.
+ *
+ *
+ * ## Every NEW install is already protected here. No installed store is
+ *
+ * Nothing in this guard needed widening for the set to go from two names to
+ * seven: containment is stated in terms of `REQUESTED_SCOPES`, so it grew with
+ * it, and the seven are compared exactly as the two were. The useful half of
+ * that: an install performed AFTER the extension cannot end holding a short
+ * grant, because every install passes through here and here is where the token
+ * is discarded.
+ *
+ * The stores that need work are the ones installed BEFORE it, and no amount of
+ * strictness in this function reaches them — they never come back through the
+ * exchange. They hold a token, the launch finds a stored session, and nothing
+ * re-runs this check. Closing that is the install probe's job in
+ * `src/oauth/installEntry.ts`: it reads the granted set out of the Admin query
+ * and turns a short grant into the same redirect a revoked credential produces
+ * (`design.md` D3 and D5). This function and that probe are the two halves of
+ * one guarantee, and neither substitutes for the other.
  */
 function assertScopesCoverRequest(shop: string, status: number, granted: string): void {
-	const grantedScopes = new Set(
-		granted
-			.split(',')
-			.map((scope) => scope.trim())
-			.filter((scope) => scope !== ''),
-	);
+	const coverage = coverageOf(parseGrantedScopes(granted));
 
-	if (REQUESTED_SCOPES.every((scope) => grantedScopes.has(scope))) {
+	if (coverage.covered) {
 		return;
 	}
 
-	throw TokenExchangeRejected.insufficientScopes(shop, status, [...grantedScopes].join(', '));
+	throw TokenExchangeRejected.insufficientScopes(shop, status, coverage.missing);
 }
 
 /**

@@ -1,0 +1,9 @@
+{
+  "id": 1088327170,
+  "shop_id": 548380009,
+  "previous": [
+    "read_orders",
+    "read_customers"
+  ],
+  "updated_at": "2026-09-19T11:44:00-04:00"
+}
