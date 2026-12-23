@@ -8,6 +8,7 @@ import {
 	TokenExchangeRejected,
 	type TokenExchangeFetch,
 } from '../src/oauth/tokenExchange.js';
+import { neverAnswers } from './support/neverAnswers.js';
 
 /**
  * Phase 9, first half: the exchange of an authorisation code for a store's
@@ -363,12 +364,7 @@ test('a grant that does not say which permissions it covers is refused', async (
 test('a deadline that passes produces the typed failure with no status', async () => {
 	const timeoutMs = 5;
 	const exchange = exchangeOver(
-		(_url, init) =>
-			new Promise((_resolve, reject) => {
-				init.signal.addEventListener('abort', () => {
-					reject(init.signal.reason);
-				});
-			}),
+		(_url, init) => neverAnswers(init.signal),
 		timeoutMs,
 	);
 
@@ -461,13 +457,7 @@ test('NEITHER THE CODE NOR THE TOKEN REACHES ANY MESSAGE OR ANY LOG, on any path
 				)(SHOP, CODE),
 			() => exchangeOver(() => Promise.reject(new Error('connection reset')))(SHOP, CODE),
 			() =>
-				exchangeOver(
-					(_url, init) =>
-						new Promise((_resolve, reject) => {
-							init.signal.addEventListener('abort', () => reject(init.signal.reason));
-						}),
-					5,
-				)(SHOP, CODE),
+				exchangeOver((_url, init) => neverAnswers(init.signal), 5)(SHOP, CODE),
 		];
 
 		for (const path of paths) {

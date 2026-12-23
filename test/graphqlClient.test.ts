@@ -16,6 +16,7 @@ import {
 	type AdminFetch,
 	type AdminFetchInit,
 } from '../src/admin/graphqlClient.js';
+import { neverAnswers } from './support/neverAnswers.js';
 
 /**
  * The store this file talks to.
@@ -176,12 +177,7 @@ test('OUTCOME 4 — a request that outlives its deadline fails as a timeout', as
 	// The transport behaves like a real one: it never answers, and it rejects when
 	// the deadline aborts it. That exercises the actual AbortSignal path rather
 	// than a fabricated error shape.
-	const hanging: AdminFetch = (_url, init) =>
-		new Promise((_resolve, reject) => {
-			init.signal.addEventListener('abort', () => {
-				reject(init.signal.reason);
-			});
-		});
+	const hanging: AdminFetch = (_url, init) => neverAnswers(init.signal);
 
 	const client = clientOver(hanging, 20);
 

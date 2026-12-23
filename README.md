@@ -100,7 +100,7 @@ describes.
 
 | | Minimum | Why |
 | --- | --- | --- |
-| Node.js | 20.15 | Declared in `package.json`. The test runner, the built-in test reporter and `node:crypto` are all used from the platform, with no runtime dependency |
+| Node.js | 22 | Declared in `package.json`; the image runs 22.24.0. The test runner, the built-in test reporter and `node:crypto` are all used from the platform, with no runtime dependency |
 | A Shopify Partner account | | To create the application and obtain the credentials |
 | A Shopify development store | | To run the install and the embedded screen end to end |
 | A Factuarea account with the integrations module | | Only for the account-link leg. The install leg works without one |

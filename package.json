@@ -1,6 +1,6 @@
 {
   "name": "@factuarea/shopify-app",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "description": "Factuarea's public Shopify app: it authorises the merchant's store before anything else, serves the embedded settings screen inside the Shopify admin, answers the three mandatory compliance webhooks and stores no buyer personal data. It does not issue invoices — Factuarea does.",
   "license": "SEE LICENSE IN LICENSE",
@@ -8,7 +8,7 @@
   "type": "module",
   "main": "dist/src/index.js",
   "engines": {
-    "node": ">=20.15"
+    "node": ">=22"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json && node --input-type=module -e \"import{cpSync,statSync,existsSync}from'node:fs';for(const d of['src','test'])if(existsSync(d))cpSync(d,'dist/'+d,{recursive:true,filter:(s)=>statSync(s).isDirectory()||!/\\.[cm]?ts$/.test(s)});\"",
@@ -26,7 +26,7 @@
   },
   "dependencies": {},
   "devDependencies": {
-    "@types/node": "^20.19.0",
+    "@types/node": "^22.20.8",
     "typescript": "^5.9.0"
   }
 }
