@@ -13,14 +13,15 @@
 # load-bearing one, because it decides what leaves the builder.
 #
 # The base image is Alpine on the Node major this package declares in
-# `engines.node` (">=20.15"). Keeping the two aligned matters: an image built on a
-# runtime the package does not claim to support would be a deployment nobody has
-# tested, and the CI matrix would keep passing while it happened.
+# `engines.node`, named by version AND digest, and the workflows run that same
+# version. Keeping them aligned matters: an image built on a runtime the package is
+# not proven on would be a deployment nobody has tested. Move the version and the
+# digest together; `test/runtimeVersion.test.ts` holds the other places to them.
 
 # --------------------------------------------------------------------------
 # Stage 1 — build
 # --------------------------------------------------------------------------
-FROM node:20-alpine AS build
+FROM node:22.24.0-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400 AS build
 
 WORKDIR /app
 
@@ -28,7 +29,8 @@ WORKDIR /app
 # changes. `npm ci` installs the lockfile EXACTLY — never a resolved range — which
 # is what makes two builds of the same commit produce the same tree.
 COPY package.json package-lock.json ./
-RUN npm ci --no-audit --no-fund
+# Install scripts do not run: no dependency of this package needs one.
+RUN npm ci --ignore-scripts --no-audit --no-fund
 
 COPY tsconfig.json ./
 COPY src ./src
@@ -43,7 +45,7 @@ RUN npm run build
 # --------------------------------------------------------------------------
 # Stage 2 — runtime
 # --------------------------------------------------------------------------
-FROM node:20-alpine AS runtime
+FROM node:22.24.0-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400 AS runtime
 
 WORKDIR /app
 
@@ -53,7 +55,13 @@ WORKDIR /app
 # that is a fact about today: the day a dependency is added, this line already
 # does the right thing instead of being remembered.
 COPY package.json package-lock.json ./
-RUN npm ci --omit=dev --no-audit --no-fund
+# The security updates of the base packages are applied on top of the base image,
+# and the package managers it ships are removed once used: nothing installs
+# anything in a running container.
+RUN apk upgrade --no-cache \
+  && npm ci --omit=dev --ignore-scripts --no-audit --no-fund \
+  && rm -rf /usr/local/lib/node_modules /opt/yarn-* \
+    /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack /usr/local/bin/yarn /usr/local/bin/yarnpkg
 
 # The compiled application, and only that. No `test/`, no `scripts/`, no `docs/`,
 # no `tsconfig.json`, no environment file.

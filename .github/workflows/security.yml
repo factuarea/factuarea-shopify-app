@@ -1,0 +1,101 @@
+# Scans with Trivy and fails on a HIGH or CRITICAL advisory that already has a fixed version:
+#
+#   - the dependencies (package-lock.json), on every pull request, push to main and day;
+#   - the image release.yml published for the latest tag, every day and on demand, because an
+#     advisory can appear without anything changing in the repository.
+#
+# Exceptions live in `.trivyignore.yaml`, each with a `statement` (why) and an `expired_at`
+# date. Once that date passes, Trivy stops applying the exception.
+name: Security Scan
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "23 5 * * *" # daily: new advisories appear without the code changing
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: read # pull the published image
+
+jobs:
+  scan:
+    name: Security Scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: Install Trivy
+        id: trivy
+        # Official binary of a fixed release, checked against its SHA-256; no third-party
+        # action. To upgrade: pick a release published at least 7 days ago and change both
+        # checksums too (listed in the release's `trivy_<version>_checksums.txt`).
+        env:
+          TRIVY_VERSION: "0.77.0"
+          TRIVY_SHA256_X64: c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6
+          TRIVY_SHA256_ARM64: fd74c0251b136a68532f1cdbe38c3a52c2da1b4f11b0b81f643babfbc36ca595
+        run: |
+          set -euo pipefail
+          case "$(uname -m)" in
+            x86_64) asset=Linux-64bit sha256="$TRIVY_SHA256_X64" ;;
+            aarch64 | arm64) asset=Linux-ARM64 sha256="$TRIVY_SHA256_ARM64" ;;
+            *) echo "No pinned binary for this architecture: $(uname -m)" >&2; exit 1 ;;
+          esac
+          archive="$RUNNER_TEMP/trivy.tar.gz"
+          curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --max-time 300 -o "$archive" \
+            "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_${asset}.tar.gz"
+          echo "$sha256  $archive" | sha256sum --check --strict
+          mkdir -p "$RUNNER_TEMP/trivy-bin"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/trivy-bin" trivy
+          echo "$RUNNER_TEMP/trivy-bin" >> "$GITHUB_PATH"
+
+      - name: Scan dependencies
+        # Development dependencies are included on purpose: this package has no runtime
+        # dependency, so without `--include-dev-deps` Trivy reads nothing and still ends green.
+        run: |
+          set -euo pipefail
+          args=(--scanners vuln --include-dev-deps --no-progress)
+
+          # A scan that never reached the lockfile is green too, so that is checked first.
+          trivy fs "${args[@]}" --list-all-pkgs --format json --output "$RUNNER_TEMP/packages.json" .
+          if ! jq -e 'any(.Results[]?; .Target == "package-lock.json" and (.Packages | length) > 0)' \
+            "$RUNNER_TEMP/packages.json" >/dev/null; then
+            echo "::error::Trivy read no package from package-lock.json, so nothing was scanned." >&2
+            exit 1
+          fi
+
+          args+=(--severity "HIGH,CRITICAL" --ignore-unfixed --exit-code 1)
+          if [[ -f .trivyignore.yaml ]]; then args+=(--ignorefile .trivyignore.yaml); fi
+          trivy fs "${args[@]}" .
+
+      - name: Scan the published image
+        if: >-
+          ${{ !cancelled() && steps.trivy.outcome == 'success'
+          && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="$(git ls-remote --tags --refs origin 'refs/tags/v*' \
+            | sed 's#.*refs/tags/##' \
+            | { grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true; } \
+            | sort -V | tail -n 1)"
+          if [ -z "$tag" ]; then
+            echo "::error::There is no vX.Y.Z tag, so there is no published image to scan." >&2
+            exit 1
+          fi
+          # Same reference release.yml pushes: the registry rejects an uppercase path.
+          image="ghcr.io/${GITHUB_REPOSITORY,,}:${tag}"
+
+          # The registry session lives in the job's temporary directory.
+          export DOCKER_CONFIG="$RUNNER_TEMP/trivy-registry"
+          install -d -m 700 "$DOCKER_CONFIG"
+          printf '%s' "$GHCR_TOKEN" | trivy registry login --username "$GITHUB_ACTOR" --password-stdin ghcr.io
+
+          args=(--image-src remote --scanners vuln --severity "HIGH,CRITICAL" --ignore-unfixed --no-progress --exit-code 1)
+          if [[ -f .trivyignore.yaml ]]; then args+=(--ignorefile .trivyignore.yaml); fi
+          trivy image "${args[@]}" "$image"

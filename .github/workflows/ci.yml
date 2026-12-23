@@ -47,16 +47,15 @@ jobs:
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          # Read from `engines.node` in package.json rather than written here, so
-          # the runtime CI proves the package on cannot disagree with the runtime
-          # the package claims to support. Raising the floor is then one edit, in
-          # the file that makes the claim.
-          node-version-file: package.json
+          # The exact version of the base image in the Dockerfile: what runs in
+          # front of merchants is what CI proves. A test holds the two together.
+          node-version: 22.24.0
           cache: npm
 
       # `npm ci` installs the lockfile exactly and fails if it and package.json
       # disagree — as opposed to `npm install`, which would quietly resolve a range
-      # and could verify a dependency tree nobody else has.
-      - run: npm ci
+      # and could verify a dependency tree nobody else has. No dependency install
+      # script runs: none is needed to build or test.
+      - run: npm ci --ignore-scripts
 
       - run: npm run verify

@@ -47,7 +47,7 @@ jobs:
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version-file: package.json
+          node-version: 22.24.0
           cache: npm
 
       # BEFORE ANY WORK AT ALL. This is the earliest step that can run the check,
@@ -67,7 +67,8 @@ jobs:
           echo "Tag and manifest agree on ${manifest}."
           echo "version=${manifest}" >> "$GITHUB_OUTPUT"
 
-      - run: npm ci
+      # No dependency install script runs in the job that holds the registry credential.
+      - run: npm ci --ignore-scripts
 
       # The SAME single command CI runs, and for the same reason: `verify` is the
       # one definition of what verified means. A release that ran a shorter list
